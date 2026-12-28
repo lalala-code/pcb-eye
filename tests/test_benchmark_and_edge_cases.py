@@ -147,12 +147,147 @@ def test_benchmark_clean_room_without_fetched_samples(tmp_path: Path) -> None:
 
 
 def test_differential_validator_graceful_when_node_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Regression: missing Node.js binary must gracefully skip external validation rather than crashing."""
+    """Regression: missing Node.js AND missing JLCEDA Pro must gracefully skip external validation."""
+    from pcb_eye.fixers import patcher
+
     monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(patcher, "find_lceda_pro_executable", lambda: None)
     sample = '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"NoNode","uuid":"n1"}\n'
     res = validate_patch_differential(sample, sample, [])
     assert res["validator_available"] is False
     assert res["passed"] is True
+
+
+def test_differential_validator_falls_back_to_lceda_pro_when_node_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When Node.js is absent but JLCEDA Pro CLI is present, differential validation uses `lceda-pro format validate`."""
+    from pcb_eye.fixers import patcher
+
+    fake_exe = tmp_path / "lceda-pro.exe"
+    fake_exe.write_text("", encoding="utf-8")
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(patcher, "find_lceda_pro_executable", lambda: fake_exe)
+    monkeypatch.setattr(
+        patcher,
+        "validate_source_with_lceda_pro",
+        lambda _fp, **_kw: {"ok": True, "summary": {"error": 0}, "problems": []},
+    )
+    sample = '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"Fallback","uuid":"f1"}\n'
+    res = validate_patch_differential(sample, sample, [])
+    assert res["validator_available"] is True
+    assert res["passed"] is True
+    assert "format validate" in res["validator_path"]
+
+
+def test_return_path_voltage_suffixed_clock_and_custom_patterns() -> None:
+    """Regression: SPI_CLK_3V3 must not be dropped as a power net, while USB_VBUS stays excluded."""
+    from pcb_eye.analyzers import check_return_path
+
+    txt = (
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"ClkSuffix","uuid":"cs1"}|\n'
+        '{"type":"BOARD","ticket":2,"id":"BOARD"}||{"path":[["R",0,1000,1000,1000,0,0]]}|\n'
+        '{"type":"LAYER","ticket":2,"id":"[\\"LAYER\\",1]"}||{"layerId":1,"layerType":"TOP","layerName":"Top","use":true,"show":true}|\n'
+        '{"type":"LAYER","ticket":2,"id":"[\\"LAYER\\",2]"}||{"layerId":2,"layerType":"BOTTOM","layerName":"Bottom","use":true,"show":true}|\n'
+        '{"type":"LINE","ticket":3,"id":"l_clk"}||{"layerId":1,"netName":"SPI_CLK_3V3","startX":100,"startY":500,"endX":900,"endY":500,"width":8}|\n'
+        '{"type":"LINE","ticket":3,"id":"l_vbus"}||{"layerId":1,"netName":"USB_VBUS","startX":100,"startY":600,"endX":900,"endY":600,"width":15}|\n'
+        '{"type":"POUR","ticket":4,"id":"p_gnd"}||{"layerId":2,"netName":"GND","width":6,"path":[["R",0,1000,400,1000,0,0]]}|\n'
+        '{"type":"POURED","ticket":4,"id":"[\\"POURED\\",\\"p_gnd\\"]"}||{"pourFill":[{"id":"pf1","strokeWidth":0,"fill":true,"path":[[0,0,"L",40,0,40,100,0,100,0,0]]}]}'
+    )
+    model = build_board_model(parse_epcb2_text(txt))
+    res_def = check_return_path(model, min_split_mm=0.8)
+    assert "SPI_CLK_3V3" in res_def.summary["matched_high_speed_nets"]
+    assert "USB_VBUS" not in res_def.summary["matched_high_speed_nets"]
+
+    # Explicit user pattern overrides power filter cleanly
+    res_custom = check_return_path(model, net_patterns=["^USB_VBUS$"], min_split_mm=0.8)
+    assert res_custom.summary["matched_high_speed_nets"] == ["USB_VBUS"]
+    assert len(res_custom.findings) == 1
+
+
+def test_decoupling_custom_power_net_patterns() -> None:
+    """Custom power_net_patterns lets non-standard rail names (e.g. RAIL_CORE_A) be audited."""
+    from pcb_eye.analyzers import check_decoupling_loops
+
+    txt = (
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"CustomPwr","uuid":"cp1"}|\n'
+        '{"type":"BOARD","ticket":2,"id":"BOARD"}||{"path":[["R",0,1000,1000,1000,0,0]]}|\n'
+        '{"type":"COMPONENT","ticket":3,"id":"u1"}||{"layerId":1,"x":300,"y":300,"angle":0,"footprintPrimitives":true}|\n'
+        '{"type":"ATTR","ticket":3,"id":"u1_fp"}||{"parentId":"u1","layerId":3,"key":"Footprint","value":"fp_ic3","valueVisible":false}|\n'
+        '{"type":"ATTR","ticket":3,"id":"u1_des"}||{"parentId":"u1","layerId":3,"key":"Designator","value":"U1","valueVisible":true,"x":300,"y":400,"fontSize":40,"strokeWidth":6,"origin":"CENTER_MIDDLE","angle":0}|\n'
+        '{"type":"PAD_NET","ticket":3,"id":"[\\"PAD_NET\\",\\"u1\\",\\"1\\",\\"p1\\"]"}||{"padNet":"RAIL_CORE_A"}|\n'
+        '{"type":"PAD_NET","ticket":3,"id":"[\\"PAD_NET\\",\\"u1\\",\\"2\\",\\"p2\\"]"}||{"padNet":"GND"}|\n'
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"FOOTPRINT","uuid":"fp_ic3"}|\n'
+        '{"type":"PAD","ticket":1,"id":"p1"}||{"layerId":1,"num":"1","centerX":0,"centerY":0,"defaultPad":{"padType":"RECT","width":30,"height":30}}|\n'
+        '{"type":"PAD","ticket":1,"id":"p2"}||{"layerId":1,"num":"2","centerX":50,"centerY":0,"defaultPad":{"padType":"RECT","width":30,"height":30}}|\n'
+        '{"type":"PAD","ticket":1,"id":"p3"}||{"layerId":1,"num":"3","centerX":100,"centerY":0,"defaultPad":{"padType":"RECT","width":30,"height":30}}'
+    )
+    model = build_board_model(parse_epcb2_text(txt))
+    assert check_decoupling_loops(model).summary["audited_ic_power_pins"] == 0
+    res = check_decoupling_loops(model, power_net_patterns=[r"^RAIL_"])
+    assert res.summary["audited_ic_power_pins"] == 1
+    assert res.findings[0].code == "DECOUPLING_NO_CAP_ON_RAIL"
+
+
+def test_fix_silkscreen_verify_drc_auto_rollback_on_regression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When verify_drc=True detects newly introduced DRC violations, fix_silkscreen auto-rolls back."""
+    from pcb_eye.fixers import silkscreen_fixer
+
+    epcb2 = tmp_path / "board.epcb2"
+    original = (
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","client":"1f0f511a4641034c","uuid":"81ace96648894616"}|\n'
+        '{"type":"META","ticket":1,"id":"META"}||{"board":"b100000000000001","parent":"p100000000000001","title":"DrcRollback","source":"","zIndex":0}|\n'
+        '{"type":"BOARD","ticket":2,"id":"BOARD"}||{"path":[["R",0,1000,1000,1000,0,0]]}|\n'
+        '{"type":"PAD","ticket":3,"id":"p100000000000001"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"GND","num":"1","centerX":300,"centerY":300,"padAngle":0,"hole":null,"defaultPad":{"padType":"RECT","width":60,"height":60,"radius":0},"specialPad":[],"padOffsetX":0,"padOffsetY":0,"relativeAngle":null,"plated":true,"padType":"NORMAL","topSolderExpansion":null,"bottomSolderExpansion":null,"topPasteExpansion":null,"bottomPasteExpansion":null,"connectMode":null,"spokeSpace":null,"spokeWidth":null,"spokeAngle":null,"padLen":0}|\n'
+        '{"type":"STRING","ticket":4,"id":"s100000000000001"}||{"groupId":0,"layerId":3,"locked":false,"zIndex":-1,"x":300,"y":300,"text":"R1","fontFamily":"default","fontSize":45,"strokeWidth":6,"bold":false,"italic":false,"origin":"CENTER_MIDDLE","angle":0,"reverse":false,"expansion":0,"mirror":false}'
+    )
+    epcb2.write_text(original, encoding="utf-8", newline="\n")
+
+    call_n = {"i": 0}
+
+    def fake_drc(_proj, **_kw):
+        call_n["i"] += 1
+        return {
+            "ok": True,
+            "total_violations": 1 if call_n["i"] == 1 else 3,
+            "failed_items": 0,
+            "lceda_executable": "mock-lceda-pro",
+        }
+
+    monkeypatch.setattr(silkscreen_fixer, "run_lceda_drc", fake_drc)
+    res = fix_silkscreen(epcb2, mode="apply", layer="top", verify_drc=True)
+    assert res["status"] == "rolled_back_by_drc"
+    assert res["applied"] is False
+    assert res["drc_verification"]["passed"] is False
+    assert res["drc_verification"]["new_violations_delta"] == 2
+    assert epcb2.read_text(encoding="utf-8") == original
+
+
+def test_mcp_all_10_tools_registered_and_rollback_callable() -> None:
+    """Verify all 10 atomic MCP tools (including official DRC & rollback) are registered."""
+    import asyncio
+
+    from pcb_eye.mcp_server import create_server
+
+    server = create_server()
+    tools = asyncio.run(server.list_tools())
+    names = {t.name for t in tools}
+    expected = {
+        "pcb_load_summary",
+        "pcb_audit_silkscreen",
+        "pcb_audit_return_path",
+        "pcb_audit_decoupling",
+        "pcb_audit_board_edge_and_congestion",
+        "pcb_query_spatial_context",
+        "pcb_render_diagnostic_view",
+        "pcb_fix_silkscreen",
+        "pcb_run_official_drc",
+        "pcb_rollback_snapshot",
+    }
+    assert expected.issubset(names)
+    assert len(names) == 10
 
 
 def test_lceda_pro_drc_bridge_mocked_closed_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

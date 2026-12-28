@@ -5,6 +5,7 @@ from pcb_eye.bridge.lceda_cli import (
     find_lceda_pro_executable,
     probe_lceda_pro,
     run_lceda_drc,
+    validate_source_with_lceda_pro,
 )
 from pcb_eye.bridge.validator import (
     find_validator_script,
@@ -21,4 +22,5 @@ __all__ = [
     "run_lceda_drc",
     "validate_source_file",
     "validate_source_text",
+    "validate_source_with_lceda_pro",
 ]

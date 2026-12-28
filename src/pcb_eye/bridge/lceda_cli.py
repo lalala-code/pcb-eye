@@ -302,3 +302,34 @@ def run_lceda_drc(
         )
         closed_ok = bool(close_res.get("ok"))
         _ = closed_ok
+
+
+def validate_source_with_lceda_pro(
+    file_path: str | Path,
+    *,
+    lenient: bool = False,
+    lceda_path: str | Path | None = None,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    """Validate an `.epcb2`/`.esch2`/`.epan2` file using JLCEDA Pro's built-in `format validate`."""
+    exe = find_lceda_pro_executable(lceda_path)
+    if exe is None:
+        raise FileNotFoundError("JLCEDA Pro desktop CLI (`lceda-pro`) not found.")
+    target = Path(file_path).expanduser().resolve()
+    if not target.is_file():
+        raise FileNotFoundError(f"Source file does not exist: {target}")
+
+    args = ["format", "validate", "--file", target.as_posix()]
+    if lenient:
+        args.append("--lenient")
+    raw = _run_lceda_json(exe, args, timeout=timeout_s)
+    val = raw.get("value") if isinstance(raw.get("value"), dict) else raw
+    return {
+        "ok": bool(val.get("ok", False)),
+        "exit_code": int(raw.get("exit_code", 0)),
+        "validator_path": f"{exe} format validate",
+        "input": val.get("input", {}),
+        "docs": val.get("docs", []),
+        "summary": val.get("summary", {}),
+        "problems": val.get("problems", []),
+    }

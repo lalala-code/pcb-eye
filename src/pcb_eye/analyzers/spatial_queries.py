@@ -7,6 +7,7 @@ from typing import Any
 
 from shapely.geometry import Point, box
 from shapely.ops import unary_union
+from shapely.prepared import prep
 
 from pcb_eye.geometry.spatial_ir import BoardModel
 from pcb_eye.parser.layers import LayerId, layer_name
@@ -229,16 +230,19 @@ def find_free_space(
             obstacles.append(reg.geom)
 
     obs_union = unary_union(obstacles) if obstacles else None
+    safe_board_prep = prep(safe_board) if safe_board is not None else None
+    obs_prep = prep(obs_union) if obs_union is not None else None
 
     free_grid: list[list[bool]] = [[False for _ in range(cols)] for _ in range(rows)]
     for r in range(rows):
-        cy = by0 + (r + 0.5) * step_mil
+        y0_cell = by0 + r * step_mil
+        y1_cell = y0_cell + step_mil
         for c in range(cols):
-            cx = bx0 + (c + 0.5) * step_mil
-            cell = box(bx0 + c * step_mil, by0 + r * step_mil, bx0 + (c + 1) * step_mil, by0 + (r + 1) * step_mil)
-            if safe_board is not None and not safe_board.contains(Point(cx, cy)):
+            x0_cell = bx0 + c * step_mil
+            cell = box(x0_cell, y0_cell, x0_cell + step_mil, y1_cell)
+            if safe_board_prep is not None and not safe_board_prep.contains(cell):
                 continue
-            if obs_union is not None and obs_union.intersects(cell):
+            if obs_prep is not None and obs_prep.intersects(cell):
                 continue
             free_grid[r][c] = True
 

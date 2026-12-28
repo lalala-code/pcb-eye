@@ -19,7 +19,8 @@ from pcb_eye.analyzers import (
     load_board_model,
     query_spatial_context,
 )
-from pcb_eye.fixers import fix_silkscreen
+from pcb_eye.bridge import run_lceda_drc
+from pcb_eye.fixers import fix_silkscreen, rollback_latest_snapshot
 from pcb_eye.renderer import DIAGNOSTIC_PRESETS, render_board_image, render_diagnostic_view
 
 
@@ -52,7 +53,7 @@ def _make_image_and_text_content(meta: dict[str, Any], png_bytes: bytes) -> list
 
 
 def create_server() -> Any:
-    """Construct and configure the MCP server instance with 8 atomic tools."""
+    """Construct and configure the MCP server instance with 10 atomic tools."""
     server_cls = _load_server_class()
     mcp = server_cls("pcb-eye")
 
@@ -83,11 +84,16 @@ def create_server() -> Any:
 
     @mcp.tool()
     def pcb_audit_decoupling(
-        project_path: str, max_loop_mm: float = 8.0, board_index: int = 0
+        project_path: str,
+        max_loop_mm: float = 8.0,
+        power_net_patterns: list[str] | None = None,
+        board_index: int = 0,
     ) -> dict[str, Any]:
         """Measure true routed copper+via decoupling loop lengths from capacitors to IC power pins."""
         model = load_board_model(project_path, board_index=board_index)
-        return check_decoupling_loops(model, max_loop_mm=max_loop_mm).to_dict()
+        return check_decoupling_loops(
+            model, max_loop_mm=max_loop_mm, power_net_patterns=power_net_patterns
+        ).to_dict()
 
     @mcp.tool()
     def pcb_audit_board_edge_and_congestion(
@@ -201,9 +207,10 @@ def create_server() -> Any:
         confirm_token: str | None = None,
         layer: str = "both",
         include_preview_image: bool = True,
+        verify_drc: bool = False,
         board_index: int = 0,
     ) -> list[Any] | dict[str, Any]:
-        """Auto-reposition colliding silkscreen labels with dry-run diff preview, backup snapshot, and official differential validation."""
+        """Auto-reposition colliding silkscreen labels with dry-run diff preview, backup snapshot, official validation, and optional headless JLCEDA DRC auto-rollback."""
         if mode == "apply" and not confirm_token:
             raise ValueError(
                 "Safety guardrail: mode='apply' via MCP requires `confirm_token` obtained from a prior mode='dry_run' call."
@@ -219,6 +226,7 @@ def create_server() -> Any:
                     layer=layer,
                     board_index=board_index,
                     diff_image_out=diff_png,
+                    verify_drc=verify_drc,
                 )
                 png_bytes = diff_png.read_bytes()
                 res["diff_image"] = None  # returned inline via ImageContent
@@ -230,7 +238,22 @@ def create_server() -> Any:
             confirm_token=confirm_token,
             layer=layer,
             board_index=board_index,
+            verify_drc=verify_drc,
         )
+
+    @mcp.tool()
+    def pcb_run_official_drc(
+        project_path: str,
+        board_index: int = 0,
+        mode: str = "half_offline",
+    ) -> dict[str, Any]:
+        """Run official headless JLCEDA Pro desktop DRC (`eda.pcb_Drc.checkDetailed`) on an `.eprj3` project."""
+        return run_lceda_drc(project_path, board_index=board_index, mode=mode)
+
+    @mcp.tool()
+    def pcb_rollback_snapshot(project_path: str) -> dict[str, Any]:
+        """Restore the latest `.pcb-eye-backup` snapshot for a project with SHA-256 byte-exact verification."""
+        return rollback_latest_snapshot(project_path)
 
     return mcp
 

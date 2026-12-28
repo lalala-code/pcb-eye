@@ -33,9 +33,17 @@ def is_ground_net(net_name: str) -> bool:
     return bool(net_name and _GND_NET_RE.match(net_name.strip()))
 
 
-def is_power_net(net_name: str) -> bool:
+def is_power_net(
+    net_name: str, extra_patterns: list[re.Pattern[str]] | None = None
+) -> bool:
     cleaned = net_name.strip()
-    return bool(cleaned and not is_ground_net(cleaned) and _PWR_NET_RE.match(cleaned))
+    if not cleaned or is_ground_net(cleaned):
+        return False
+    if _PWR_NET_RE.match(cleaned):
+        return True
+    if extra_patterns:
+        return any(rx.search(cleaned) for rx in extra_patterns)
+    return False
 
 
 def _iter_polygons(geom: BaseGeometry | None) -> list[Polygon]:
@@ -260,8 +268,10 @@ def check_decoupling_loops(
     model: BoardModel,
     *,
     max_loop_mm: float = 8.0,
+    power_net_patterns: list[str] | None = None,
 ) -> AnalyzerResult:
     """Measure true routed VCC+GND loop lengths between IC power pins and decoupling capacitors."""
+    extra_pwr_rx = [re.compile(pat, re.IGNORECASE) for pat in (power_net_patterns or [])]
     pads_by_id: dict[str, PadGeom] = {p.record_id: p for p in model.pads}
     pads_by_comp: dict[str, list[PadGeom]] = {}
     for p in model.pads:
@@ -278,9 +288,9 @@ def check_decoupling_loops(
         if len(cpads) != 2:
             continue
         p0, p1 = cpads[0], cpads[1]
-        if is_power_net(p0.net_name) and is_ground_net(p1.net_name):
+        if is_power_net(p0.net_name, extra_pwr_rx) and is_ground_net(p1.net_name):
             cap = _DecouplingCap(comp, p0, p1, p0.net_name, p1.net_name)
-        elif is_power_net(p1.net_name) and is_ground_net(p0.net_name):
+        elif is_power_net(p1.net_name, extra_pwr_rx) and is_ground_net(p0.net_name):
             cap = _DecouplingCap(comp, p1, p0, p1.net_name, p0.net_name)
         else:
             continue
@@ -297,7 +307,7 @@ def check_decoupling_loops(
         if len(cpads) < 3:
             continue
         gnd_pads = [p for p in cpads if is_ground_net(p.net_name)]
-        pwr_pads = [p for p in cpads if is_power_net(p.net_name)]
+        pwr_pads = [p for p in cpads if is_power_net(p.net_name, extra_pwr_rx)]
         for pp in pwr_pads:
             ic_targets.append((comp, pp, gnd_pads))
             needed_nets.add(pp.net_name)

@@ -28,8 +28,8 @@ Execute these steps in order; complete each step's exit check before advancing.
 4. **Guarded writeback (only when fixing silkscreen)**
    - Call `pcb_fix_silkscreen(project_path, mode="dry_run")` first and present the before/after comparison image and change count to the user.
    - Obtain explicit user confirmation before applying writes.
-   - Call `pcb_fix_silkscreen(project_path, mode="apply", confirm_token=...)`; verify that backup snapshot creation and official `validate-source.js` check both pass.
-   - When a local JLCEDA Pro session is connected (`lceda-pro doctor` returns `connected: true`), run DRC verification and confirm zero newly introduced errors. If validation fails, run `pcb-eye rollback <project_path>` immediately and report the error.
+   - Call `pcb_fix_silkscreen(project_path, mode="apply", confirm_token=..., verify_drc=True)` (or run `pcb_run_official_drc(project_path)` separately when a local JLCEDA Pro desktop client >= V4.1.70 is installed); verify backup snapshot creation, official differential format validation, and zero newly introduced DRC errors.
+   - If validation or DRC fails, call `pcb_rollback_snapshot(project_path)` (or `pcb-eye rollback <project_path>`) immediately and report the error.
    - *Done when*: patch validation passes (or rollback completes cleanly) and the final summary reports exact before/after conflict counts.
 
 ## Reporting discipline

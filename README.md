@@ -2,7 +2,7 @@
 
 `#嘉立创EDA AI生态热身赛` · `工具生态赛道（CLI + MCP）` · `兼容 AI Agent 赛道（Skill）` · `MITNC-1.1` · `Python >= 3.10`
 
-> 给所有 PCB Agent 装上“眼睛”的**零训练空间感知与视觉审查引擎**（面向嘉立创EDA专业版 `.eprj3` / `.epcb2` 工程，提供 **12 命令 CLI + 8 原子 MCP Server + Agent Skill + 无头 `lceda-pro` 官方 DRC 联动**）
+> 给所有 PCB Agent 装上“眼睛”的**零训练空间感知与视觉审查引擎**（面向嘉立创EDA专业版 `.eprj3` / `.epcb2` 工程，提供 **12 命令 CLI + 10 原子 MCP Server + Agent Skill + 无头 `lceda-pro` 官方 DRC 自动回滚闭环**）
 
 本项目面向 **嘉立创EDA「AI 驱动硬件开发工具生态热身赛」**（截止日期：**2027-02-12**），主攻 **工具生态赛道**，同时通过配套的 [pcb-visual-review Skill](skills/pcb-visual-review/SKILL.md) 支持无缝组合进入 **AI Agent 赛道**。
 
@@ -48,7 +48,7 @@
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  外部消费者：Claude Code / Cursor / QwenCode / 任意 VLM 审图 Agent / CLI   │
 └───────────────────────────────▲───────────────────────▲─────────────────┘
-                                │ MCP (stdio, 8 Tools)  │ CLI (JSON + PNG)
+                                │ MCP (stdio, 10 Tools) │ CLI (JSON + PNG)
 ┌───────────────────────────────┴───────────────────────┴─────────────────┐
 │  第 4 层：接口与协议层 (FastMCP Server + CLI + doctor 自检 + 审图 Skill)   │
 ├─────────────────────────────────────────────────────────────────────────┤
@@ -131,7 +131,7 @@ uv run pcb-eye doctor
 ### 3. 一键跑通全量测试、Benchmark 与 3 分钟演示闭环
 
 ```bash
-# 运行全部 32 项单元与真实板集成测试 + Ruff 代码检查
+# 运行全部 37 项单元与真实板集成测试 + Ruff 代码检查
 uv run ruff check .
 uv run pytest -v
 
@@ -144,7 +144,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run_demo.ps1
 
 ---
 
-## 六、CLI 命令与 8 个 MCP 工具参考
+## 六、CLI 命令与 10 个 MCP 工具参考
 
 ### 1. CLI 命令速查（输入 / 输出说明）
 
@@ -159,22 +159,24 @@ powershell -ExecutionPolicy Bypass -File scripts/run_demo.ps1
 | `pcb-eye query <path> --x <mm> --y <mm> --radius <mm>` | R-Tree 局部近邻空间感知 | 返回半径内器件、网络、过孔、丝印及空余面积比例 |
 | `pcb-eye free-space <path> --width <mm> --height <mm> --layer top` | 最大空白矩形（MER）空位搜索 | 返回零碰撞候选放器件中心坐标 `(x, y) mm` 与矩形框 |
 | `pcb-eye fix-silkscreen <path> --dry-run --diff-out <png>` | 丝印自动避让预演 | 生成左右拼接对比图、移动计划、官方差分校验与 `confirm_token` |
-| `pcb-eye fix-silkscreen <path> --apply [--layer top\|bottom\|both]` | 安全写回丝印坐标 | 自动备份至 `.pcb-eye-backup/` → 写入 `PCB` 段 → 官方差分校验（失败自动回滚） |
+| `pcb-eye fix-silkscreen <path> --apply [--verify-drc]` | 安全写回丝印坐标（可选无头官方 DRC 复验） | 自动备份 → 写入 `PCB` 段 → `validate-source.js` / `lceda-pro format validate` 差分校验 → 启用 `--verify-drc` 时新增 DRC 违规自动回滚 |
 | `pcb-eye rollback <path>` | 一键恢复到最近一次写回前快照 | 逐字节恢复 `.epcb2` 并输出 SHA-256 校验结果 |
-| `pcb-eye mcp` | 启动 stdio MCP Server | 暴露全部 8 个原子工具供 Agent 客户端调用 |
+| `pcb-eye mcp` | 启动 stdio MCP Server | 暴露全部 10 个原子工具供 Agent 客户端调用 |
 
-### 2. MCP Server 8 个原子工具与客户端接入配置
+### 2. MCP Server 10 个原子工具与客户端接入配置
 
 | # | MCP Tool 名称 | 返回形态 | 核心能力 |
 | :---: | :--- | :--- | :--- |
 | 1 | `pcb_load_summary` | JSON | 尺寸、层栈、覆铜率、嘉立创 `10×10cm` 与过孔工艺风险总览 |
 | 2 | `pcb_audit_silkscreen` | JSON | 丝印压焊盘/过孔/出板边/互撞精确定位 |
-| 3 | `pcb_audit_return_path` | JSON | 高速/差分/时钟走线跨参考平面分割与空洞量化 |
-| 4 | `pcb_audit_decoupling` | JSON | NetworkX 真实去耦走线+过孔回路长度与假近电容识别 |
+| 3 | `pcb_audit_return_path` | JSON | 高速/差分/时钟走线跨参考平面分割与空洞量化（支持自定义 `net_patterns`） |
+| 4 | `pcb_audit_decoupling` | JSON | NetworkX 真实去耦走线+过孔回路长度与假近电容识别（支持自定义 `power_net_patterns`） |
 | 5 | `pcb_audit_board_edge_and_congestion` | JSON | 距板边高危 MLCC 检测 + 网格化布线/过孔拥塞热点 |
 | 6 | `pcb_query_spatial_context` | JSON | R-Tree 局部近邻查询 + 可选 `find_free_space_mm=[w, h]` 空位搜索 |
 | 7 | `pcb_render_diagnostic_view` | `[TextContent, ImageContent]` | 多模态直出 1024px Set-of-Mark 诊断特写 PNG + 锚点映射 JSON |
-| 8 | `pcb_fix_silkscreen` | `[TextContent, ImageContent]` | `dry_run` 生成对比图与 `confirm_token`；`apply` 强制核验令牌 + 备份 + 差分校验 |
+| 8 | `pcb_fix_silkscreen` | `[TextContent, ImageContent]` | `dry_run` 生成对比图与 `confirm_token`；`apply` 强制核验令牌 + 备份 + 差分校验 + 可选 `verify_drc` 自动回滚 |
+| 9 | `pcb_run_official_drc` | JSON | 无头调用本机嘉立创EDA专业版 CLI (`eda.pcb_Drc.checkDetailed`) 执行官方 DRC 并自动清理会话 |
+| 10 | `pcb_rollback_snapshot` | JSON | 一键恢复最近一次写回前快照并做 SHA-256 逐字节一致性验证 |
 
 #### 接入 Claude Code / Cursor / QwenCode（标准 `mcpServers` 配置）
 
@@ -234,9 +236,9 @@ claude mcp add pcb-eye -- uv --directory /绝对路径/到/jlcaitool run pcb-eye
 | **AC-03** | P0 空间原语（总览/丝印/跨分割/去耦） | 4 项 P0 确定性分析均输出结构化 JSON，支持 300+ 器件大板秒级执行 | ✅ **已完成**（295 器件 4 层板全量审计 **2.08 s**，500 器件 4 层压测 **1.13 s**） |
 | **AC-04** | VLM 视觉提示渲染器 + MCP 联调 | 支持 4 套预设视图与 Set-of-Mark 坐标网格标注；通过 FastMCP 返回多模态 `ImageContent` | ✅ **已完成**（4 套诊断预设 + `#1/#2` 锚点 + 中文字体回退 + MCP 多模态实测通过） |
 | **AC-05** | 丝印自动避让写回 + 安全护栏闭环 | `--dry-run` 对比图、`--apply` 快照备份、官方 `validate-source.js` 差分校验、`rollback` 回滚与客户端 DRC 复验 | ✅ **已完成**（真实 4 层板 `16 -> 0` 冲突 + `delta=0` + **JLCEDA Pro 4.1.140 实机无头 DRC 0 新增违规** + SHA-256 精确回滚） |
-| **AC-06** | P1 空间原语（近邻/空位/拥塞/板边） | 输出拥塞热力图、板边高危器件清单及可用空位推荐坐标 | ✅ **已完成**（`query` / `free-space` / `edge_congestion` + **8/8 MCP 工具全部就绪**） |
+| **AC-06** | P1 空间原语（近邻/空位/拥塞/板边） | 输出拥塞热力图、板边高危器件清单及可用空位推荐坐标 | ✅ **已完成**（`query` / `free-space` / `edge_congestion` + **10/10 MCP 工具全部就绪**） |
 | **AC-07** | Benchmark 量化评测（≥3 真实工程） | ≥3 个真实 `.eprj3` 工程 + 15~20 个缺陷用例完成对比报告 | ✅ **已完成**（3 真实板 + 20 用例 **100% Recall / 0% FPR / 0.000mm 误差**，见 [benchmark_report.md](benchmarks/results/benchmark_report.md)） |
-| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + [3 分钟演示脚本](docs/demo-script.md) + [一键演示脚本](scripts/run_demo.ps1) + 32/32 单测通过） |
+| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + [3 分钟演示脚本](docs/demo-script.md) + [一键演示脚本](scripts/run_demo.ps1) + 37/37 单测通过） |
 
 ---
 
@@ -245,7 +247,7 @@ claude mcp add pcb-eye -- uv --directory /绝对路径/到/jlcaitool run pcb-eye
 为便于评委与使用者准确评估本工具的适用范围，明确列出当前版本（`v0.1.0`）的已知边界：
 
 1. **写回范围有意限定在「丝印文字重排」（零电气风险边界）**：`fix-silkscreen` 仅调整冲突的 `STRING` / `ATTR` 位号坐标与朝向，不自动修改铜皮、走线或器件封装位置；默认跳过宽度 `> 12 mm` 的整板装饰大标语（除非显式传入 `--include-large`）；在极端满密 0201 板卡上可能仅减少大部分冲突而无法保证 100% 归零。
-2. **纯 `.epcb2` 独立工作，暂未解析原理图 `.esch2`**：去耦电容与高速网络识别基于 `.epcb2` 内的 `PAD_NET` 连接关系、位号规则（`U*/IC*`、`C*`）与常见电源/高速网络命名正则；若工程采用非常规命名（如自定义电源网 `RAIL_A` 或芯片位号 `N1`），高速网络可通过 `--net-patterns` 覆盖，非常规电源网/器件命名在后续版本再扩展配置项。
+2. **纯 `.epcb2` 独立工作，暂未解析原理图 `.esch2`**：去耦电容与高速网络识别基于 `.epcb2` 内的 `PAD_NET` 连接关系、位号规则（`U*/IC*`、`C*`）与常见电源/高速网络命名正则；若工程采用非常规命名（如 `RAIL_CORE_A`），高速网络与电源轨均支持通过 `--net-patterns` / `--power-net-patterns`（及对应 MCP 参数）自定义正则覆盖。
 3. **几何/拓扑分析而非全波电磁场仿真**：回流路径跨分割与去耦回路分析输出的是确定性几何缝隙长度与实际走线/过孔最短路长度，旨在快速拦截高频布局布线隐患，不能替代 HyperLynx / HFSS 等 3D 电磁场 SI/PI 仿真。
 4. **桌面端无头 DRC 依赖本机安装嘉立创EDA专业版 `>= V4.1.70`**：若离线环境未安装客户端，`pcb-eye` 全部 6 大空间原语、渲染、MCP 与丝印修复（配合 `validate-source.js`）仍可独立运行，仅 `pcb-eye drc` 需本机存在 `lceda-pro` 可执行文件。
 5. **量化评测对比口径透明声明**：[benchmark_report.md](benchmarks/results/benchmark_report.md) 中的「裸全板图 vs `pcb-eye`」对比基于真实板物理遮挡率、ViT `14px` Patch 分辨率、有效光学放大倍数与 Token 体积等客观可复现指标，以及 20 项 Ground-Truth 用例的确定性实测，未虚构或外推第三方收费 VLM API 分数。
@@ -272,7 +274,7 @@ jlcaitool/
 │       └── SKILL.md                       # 配套 AI Agent 闭环审板 Skill
 ├── src/pcb_eye/
 │   ├── cli.py                             # 12 个子命令 CLI 入口（含 headless `drc`）
-│   ├── mcp_server.py                      # 8 原子工具 FastMCP stdio Server（含 ImageContent）
+│   ├── mcp_server.py                      # 10 原子工具 FastMCP stdio Server（含多模态、官方 DRC 与回滚）
 │   ├── parser/                            # 多段 DOCHEAD 日志流回放 + 官方层号映射
 │   ├── geometry/                          # Shapely Spatial IR + STRtree + 顶/底层变换
 │   ├── analyzers/                         # 6 大确定性空间原语 + 报告生成器
@@ -283,7 +285,7 @@ jlcaitool/
 │   ├── fetch_samples.py                   # 一键稀疏拉取 3 份官方真实 .eprj3 工程
 │   ├── run_benchmark.py                   # 3 真实板 + 20 用例 + 500 器件压测自动化评测脚本
 │   └── results/                           # 自动生成的量化对比报告 (MD + JSON)
-└── tests/                                 # 32 项单元与真实板集成回归测试
+└── tests/                                 # 37 项单元与真实板集成回归测试
 ```
 
 ---

@@ -11,9 +11,11 @@ from typing import Any
 from shapely.geometry import Polygon
 
 from pcb_eye.analyzers.silkscreen import audit_silkscreen
+from pcb_eye.bridge.lceda_cli import run_lceda_drc
 from pcb_eye.fixers.patcher import (
     append_pcb_records,
     create_backup_snapshot,
+    rollback_latest_snapshot,
     sha256_text,
     validate_patch_differential,
 )
@@ -209,6 +211,8 @@ def fix_silkscreen(
     include_large_labels: bool = False,
     diff_image_out: str | Path | None = None,
     validator_path: str | Path | None = None,
+    verify_drc: bool = False,
+    lceda_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Solve silkscreen collisions and safely preview (`dry_run`) or write back (`apply`)."""
     if mode not in {"dry_run", "apply"}:
@@ -440,6 +444,10 @@ def fix_silkscreen(
         result["status"] = "no_changes_needed"
         return result
 
+    drc_before: dict[str, Any] | None = None
+    if verify_drc:
+        drc_before = run_lceda_drc(layout.root, board_index=board_index, lceda_path=lceda_path)
+
     snap_dir = create_backup_snapshot(
         layout.root,
         pcb_path,
@@ -452,7 +460,30 @@ def fix_silkscreen(
         },
     )
     pcb_path.write_text(patched_text, encoding="utf-8", newline="\n")
+    result["backup_snapshot"] = str(snap_dir)
+
+    if verify_drc and drc_before is not None:
+        drc_after = run_lceda_drc(layout.root, board_index=board_index, lceda_path=lceda_path)
+        before_cnt = int(drc_before.get("total_violations", 0))
+        after_cnt = int(drc_after.get("total_violations", 0))
+        failed_items = int(drc_after.get("failed_items", 0))
+        delta = after_cnt - before_cnt
+        drc_passed = delta <= 0 and failed_items == 0
+        result["drc_verification"] = {
+            "passed": drc_passed,
+            "before_violations": before_cnt,
+            "after_violations": after_cnt,
+            "new_violations_delta": delta,
+            "failed_items": failed_items,
+            "lceda_executable": drc_after.get("lceda_executable"),
+        }
+        if not drc_passed:
+            rb = rollback_latest_snapshot(layout.root)
+            result["applied"] = False
+            result["status"] = "rolled_back_by_drc"
+            result["rollback"] = rb
+            return result
+
     result["applied"] = True
     result["status"] = "applied"
-    result["backup_snapshot"] = str(snap_dir)
     return result

@@ -206,6 +206,11 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             if args.net_patterns
             else None
         )
+        power_net_patterns = (
+            [p.strip() for p in args.power_net_patterns.split(",") if p.strip()]
+            if args.power_net_patterns
+            else None
+        )
         model = load_board_model(args.project, board_index=args.board_index)
         report = run_p0_audit(
             model,
@@ -214,6 +219,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             net_patterns=net_patterns,
             min_split_mm=args.min_split_mm,
             max_loop_mm=args.max_loop_mm,
+            power_net_patterns=power_net_patterns,
             edge_clearance_mm=args.edge_clearance_mm,
         )
         written = write_audit_outputs(report, args.out) if args.out else None
@@ -288,6 +294,8 @@ def _cmd_fix_silkscreen(args: argparse.Namespace) -> int:
             include_large_labels=args.include_large,
             diff_image_out=args.diff_out,
             validator_path=args.validator,
+            verify_drc=args.verify_drc,
+            lceda_path=args.lceda_path,
         )
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -307,6 +315,13 @@ def _cmd_fix_silkscreen(args: argparse.Namespace) -> int:
         )
         if res.get("backup_snapshot"):
             print(f"  backup: {res['backup_snapshot']}")
+        if res.get("drc_verification"):
+            dv = res["drc_verification"]
+            drc_txt = "PASSED" if dv.get("passed") else "ROLLED_BACK"
+            print(
+                f"  lceda-drc: {drc_txt} (before={dv.get('before_violations')}, "
+                f"after={dv.get('after_violations')}, delta={dv.get('new_violations_delta')})"
+            )
         if res.get("diff_image"):
             print(f"  diff_image: {res['diff_image']}")
         for m in res["moves"][:10]:
@@ -315,7 +330,8 @@ def _cmd_fix_silkscreen(args: argparse.Namespace) -> int:
                 f"({m['from_mm']['x']},{m['from_mm']['y']}) -> ({m['to_mm']['x']},{m['to_mm']['y']}) mm "
                 f"(delta={m['displacement_mm']}mm)"
             )
-    return 0 if res["validation"].get("passed", True) else 1
+    drc_ok = res.get("drc_verification", {}).get("passed", True)
+    return 0 if (res["validation"].get("passed", True) and drc_ok) else 1
 
 
 def _cmd_rollback(args: argparse.Namespace) -> int:
@@ -484,6 +500,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--min-split-mm", type=float, default=0.8, help="Min reference split gap to flag (mm).")
     p_audit.add_argument("--max-loop-mm", type=float, default=8.0, help="Max allowed decoupling loop length (mm).")
     p_audit.add_argument(
+        "--power-net-patterns",
+        default=None,
+        help="Optional comma-separated extra regex patterns for custom power rail names in decoupling audit.",
+    )
+    p_audit.add_argument(
         "--edge-clearance-mm", type=float, default=1.0, help="Min board-edge clearance for fragile parts (mm)."
     )
     p_audit.add_argument("--board-index", type=int, default=0, help="Index when project has multiple .epcb2 files.")
@@ -538,6 +559,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_fix.add_argument("--diff-out", default=None, help="Optional PNG path to save BEFORE vs AFTER comparison image.")
     p_fix.add_argument("--include-large", action="store_true", help="Also move decorative STRING labels wider than 12mm.")
     p_fix.add_argument("--validator", default=None, help="Explicit path to EasyEDA validate-source.js.")
+    p_fix.add_argument(
+        "--verify-drc",
+        action="store_true",
+        help="Run headless JLCEDA Pro official DRC before & after --apply, auto-rolling back if new violations appear.",
+    )
+    p_fix.add_argument("--lceda-path", default=None, help="Explicit path to lceda-pro executable for --verify-drc.")
     p_fix.add_argument("--board-index", type=int, default=0)
     p_fix.add_argument("--json", action="store_true", help="Output structured JSON.")
     p_fix.set_defaults(handler=_cmd_fix_silkscreen)

@@ -40,6 +40,7 @@ def run_p0_audit(
     net_patterns: list[str] | None = None,
     min_split_mm: float = 0.8,
     max_loop_mm: float = 8.0,
+    power_net_patterns: list[str] | None = None,
     edge_clearance_mm: float = 1.0,
 ) -> dict[str, Any]:
     """Run selected deterministic spatial analyzers and aggregate counts."""
@@ -54,7 +55,9 @@ def run_p0_audit(
                 model, net_patterns=net_patterns, min_split_mm=min_split_mm
             )
         elif name == "decoupling":
-            results["decoupling"] = check_decoupling_loops(model, max_loop_mm=max_loop_mm)
+            results["decoupling"] = check_decoupling_loops(
+                model, max_loop_mm=max_loop_mm, power_net_patterns=power_net_patterns
+            )
         elif name == "edge_congestion":
             results["edge_congestion"] = analyze_board_edge_and_congestion(
                 model, edge_clearance_mm=edge_clearance_mm

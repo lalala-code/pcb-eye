@@ -22,8 +22,16 @@ DEFAULT_HIGH_SPEED_PATTERNS: tuple[str, ...] = (
     r"(?:SPI|QSPI|SDIO|ETH|MDI|RMII|RGMII|HDMI|TMDS|PCIE|DDR|DQS|LVDS|MIPI|CANH|CANL|RS485|I2S)",
 )
 
-_POWER_OR_GND_EXCLUDE = re.compile(
-    r"(?:^|[^A-Z0-9])(?:A?D?P?S?GND\d*|VSS\d*|VCC\w*|VDD\w*|VBUS\w*|VBAT\w*|VIN\w*|PWR\w*|\+?\d+(?:\.\d+)?V\d*|3V3|5V|1V8|12V)(?:$|[^A-Z0-9])",
+_STRONG_POWER_OR_GND_EXCLUDE = re.compile(
+    r"(?:^|[^A-Z0-9])(?:A?D?P?S?GND\d*|VSS\d*|VCC\w*|VDD\w*|VBUS\w*|VBAT\w*|VIN\w*|PWR\w*)(?:$|[^A-Z0-9])",
+    re.IGNORECASE,
+)
+_VOLTAGE_RAIL_EXCLUDE = re.compile(
+    r"(?:^|[^A-Z0-9])(?:\+?\d+(?:\.\d+)?V\d*|3V3|5V|1V8|12V|24V)(?:$|[^A-Z0-9])",
+    re.IGNORECASE,
+)
+_EXPLICIT_SIGNAL_TOKEN = re.compile(
+    r"(?:^|[^A-Z0-9])(?:CLK|SCLK|SCK|MCLK|BCLK|XTAL|OSC|SWCLK|SWDIO|DP|DM|D_P|D_N|TXP|TXN|RXP|RXN|MOSI|MISO|CS|SPI|QSPI|SDIO|I2S|HDMI|MIPI|LVDS|DDR|DQS|CANH|CANL)(?:$|[^A-Z0-9])",
     re.IGNORECASE,
 )
 
@@ -33,8 +41,16 @@ def _compile_patterns(net_patterns: list[str] | None) -> list[re.Pattern[str]]:
     return [re.compile(pat, re.IGNORECASE) for pat in raw]
 
 
-def _matches_high_speed(net_name: str, regexes: list[re.Pattern[str]]) -> bool:
-    if not net_name or _POWER_OR_GND_EXCLUDE.search(net_name):
+def _matches_high_speed(
+    net_name: str, regexes: list[re.Pattern[str]], *, custom_patterns: bool = False
+) -> bool:
+    if not net_name:
+        return False
+    if custom_patterns:
+        return any(rx.search(net_name) for rx in regexes)
+    if _STRONG_POWER_OR_GND_EXCLUDE.search(net_name):
+        return False
+    if _VOLTAGE_RAIL_EXCLUDE.search(net_name) and not _EXPLICIT_SIGNAL_TOKEN.search(net_name):
         return False
     return any(rx.search(net_name) for rx in regexes)
 
@@ -99,10 +115,11 @@ def check_return_path(
         pour_nets_by_layer[lid] = {net: unary_union(gs) for net, gs in by_net.items()}
 
     # Group high-speed tracks by (layer_id, net_name)
+    custom_pats = bool(net_patterns)
     tracks_by_layer_net: dict[tuple[int, str], list[LineString]] = {}
     matched_nets: set[str] = set()
     for trk in model.tracks:
-        if _matches_high_speed(trk.net_name, regexes):
+        if _matches_high_speed(trk.net_name, regexes, custom_patterns=custom_pats):
             matched_nets.add(trk.net_name)
             tracks_by_layer_net.setdefault((trk.layer_id, trk.net_name), []).append(trk.centerline)
 

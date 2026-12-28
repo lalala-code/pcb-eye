@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from pcb_eye.bridge.lceda_cli import find_lceda_pro_executable, validate_source_with_lceda_pro
 from pcb_eye.bridge.validator import find_validator_script, validate_source_text
 from pcb_eye.parser import discover_project, parse_epcb2_line
 
@@ -137,22 +139,33 @@ def validate_patch_differential(
     (Legacy real-world JLCEDA exports can carry pre-existing untouched warnings/errors.)
     """
     script = find_validator_script(validator_path)
-    if script is None:
-        return {
-            "validator_available": False,
-            "passed": True,
-            "note": "Official validate-source.js not installed; skipped external schema check.",
-        }
-    if shutil.which("node") is None:
-        return {
-            "validator_available": False,
-            "validator_path": str(script),
-            "passed": True,
-            "note": "Node.js (`node`) not found in PATH; skipped external schema check.",
-        }
+    use_node_script = script is not None and shutil.which("node") is not None
+    lceda_exe = None if use_node_script else find_lceda_pro_executable()
 
-    before = validate_source_text(original_text, doc_type="PCB", validator_path=script)
-    after = validate_source_text(patched_text, doc_type="PCB", validator_path=script)
+    if use_node_script and script is not None:
+        validator_label = str(script)
+        before = validate_source_text(original_text, doc_type="PCB", validator_path=script)
+        after = validate_source_text(patched_text, doc_type="PCB", validator_path=script)
+    elif lceda_exe is not None:
+        validator_label = f"{lceda_exe} format validate"
+        with tempfile.TemporaryDirectory(prefix="pcb_eye_lceda_val_") as td:
+            f_before = Path(td) / "before.epcb2"
+            f_after = Path(td) / "after.epcb2"
+            f_before.write_text(original_text, encoding="utf-8", newline="\n")
+            f_after.write_text(patched_text, encoding="utf-8", newline="\n")
+            before = validate_source_with_lceda_pro(f_before, lceda_path=lceda_exe)
+            after = validate_source_with_lceda_pro(f_after, lceda_path=lceda_exe)
+    else:
+        reason = (
+            "Node.js (`node`) not found in PATH and JLCEDA Pro CLI unavailable; skipped external schema check."
+            if script is not None
+            else "Neither validate-source.js nor JLCEDA Pro CLI installed; skipped external schema check."
+        )
+        return {
+            "validator_available": False,
+            "passed": True,
+            "note": reason,
+        }
 
     before_err = int(before.get("summary", {}).get("error", 0))
     after_err = int(after.get("summary", {}).get("error", 0))
@@ -168,7 +181,7 @@ def validate_patch_differential(
 
     return {
         "validator_available": True,
-        "validator_path": str(script),
+        "validator_path": validator_label,
         "passed": passed,
         "before_errors": before_err,
         "after_errors": after_err,
