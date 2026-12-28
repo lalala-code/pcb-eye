@@ -79,11 +79,11 @@
 pcb-eye doctor                                        # 环境与工具链自检（Python/依赖/Node/lceda-pro/validator）
 pcb-eye inspect <project.eprj3|board.epcb2> --json    # 解析 .eprj3 / .epcb2 多段日志流并输出结构摘要
 pcb-eye validate <board.epcb2> --doc PCB --json       # 调用官方 validate-source.js 做整文件结构/引用/Schema 校验
-pcb-eye audit <project.eprj3> --all --out ./report/   # [开发中] 全量空间检查与图文报告
-pcb-eye render <project.eprj3> --preset return_path --net USB_DP --out crop.png  # [开发中]
-pcb-eye fix-silkscreen <project.eprj3> --dry-run      # [开发中] 预览丝印重排前后对比
-pcb-eye fix-silkscreen <project.eprj3> --apply        # [开发中] 安全写回 + 官方校验 + 自动快照
-pcb-eye rollback <project.eprj3>                      # [开发中] 回滚到修改前快照
+pcb-eye render <project.eprj3> --preset overview --out board.png  # 渲染整板/顶层/底层/内层或 ROI 局部高清 PNG（带 mm 网格）
+pcb-eye audit <project.eprj3> --all --out ./report/   # [Week 2] 全量空间检查与图文报告
+pcb-eye fix-silkscreen <project.eprj3> --dry-run      # [Week 4] 预览丝印重排前后对比
+pcb-eye fix-silkscreen <project.eprj3> --apply        # [Week 4] 安全写回 + 官方校验 + 自动快照
+pcb-eye rollback <project.eprj3>                      # [Week 4] 回滚到修改前快照
 pcb-eye mcp                                           # 启动 stdio MCP Server
 ```
 
@@ -143,7 +143,7 @@ uv run pytest
 | 编号 | 验收项 | 验收标准 | 计划周期 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- |
 | AC-01 | 环境自检与工程脚手架 | `pcb-eye doctor` 可准确检测 Python、依赖库、Node、`lceda-pro` 与官方校验脚本状态；仓库结构与测试可复现 | Week 1 | ✅ 已完成（含官方 `validate-source.js` 集成） |
-| AC-02 | `.eprj3` / `.epcb2` 解析与几何还原 | 正确回放 `ticket` 日志流，完成局部封装到全局坐标变换（含旋转/底层镜像），渲染对比与嘉立创EDA界面一致 | Week 1 | 🟡 进行中（多段日志回放、官方层号映射与字段对齐已完成；待接 Shapely 几何建模） |
+| AC-02 | `.eprj3` / `.epcb2` 解析与几何还原 | 正确回放 `ticket` 日志流，完成局部封装到全局坐标变换（含旋转/底层镜像），渲染对比与嘉立创EDA界面一致 | Week 1 | ✅ 已完成（Shapely IR + `STRtree` + 3 份真实板渲染实证） |
 | AC-03 | P0 空间原语（总览/丝印/跨分割/去耦回路） | 4 项 P0 确定性分析均输出结构化 JSON，支持 300+ 器件大板秒级执行 | Week 2 | ⬜ 待开发 |
 | AC-04 | VLM 视觉提示渲染器 + MCP 联调 | 支持 4 套预设视图与 Set-of-Mark 坐标网格标注；通过 FastMCP 接入主流 AI 客户端实测看图审板 | Week 3 | ⬜ 待开发 |
 | AC-05 | 丝印自动避让写回 + 安全护栏闭环 | 支持 `--dry-run` 拼接对比图、`--apply` 自动快照、官方 `validate-source.js` 校验、`rollback` 一键回滚及嘉立创EDA打开过 DRC | Week 4 | ⬜ 待开发 |

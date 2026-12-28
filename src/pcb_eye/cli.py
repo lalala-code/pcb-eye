@@ -9,7 +9,9 @@ from collections.abc import Sequence
 
 from pcb_eye import __version__
 from pcb_eye.bridge import format_doctor_text, run_doctor, validate_source_file
-from pcb_eye.parser import inspect_project
+from pcb_eye.geometry import build_board_model
+from pcb_eye.parser import discover_project, inspect_project, parse_epcb2
+from pcb_eye.renderer import VALID_PRESETS, render_board_to_file
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -99,6 +101,62 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return 0 if result["ok"] and result["exit_code"] == 0 else 1
 
 
+def _cmd_render(args: argparse.Namespace) -> int:
+    try:
+        layout = discover_project(args.project)
+        if not layout.pcb_files:
+            print(f"error: no .epcb2 board found under {args.project}", file=sys.stderr)
+            return 1
+        board_idx = args.board_index
+        if board_idx < 0 or board_idx >= len(layout.pcb_files):
+            print(
+                f"error: board_index {board_idx} out of range (found {len(layout.pcb_files)} PCB files)",
+                file=sys.stderr,
+            )
+            return 1
+        doc = parse_epcb2(layout.pcb_files[board_idx])
+        model = build_board_model(doc)
+
+        roi_mm: tuple[float, float, float, float] | None = None
+        if args.roi:
+            parts = [float(x.strip()) for x in args.roi.split(",")]
+            if len(parts) != 4:
+                raise ValueError("--roi must have 4 comma-separated numbers: xmin,ymin,xmax,ymax (mm)")
+            roi_mm = (parts[0], parts[1], parts[2], parts[3])
+
+        saved = render_board_to_file(
+            model,
+            args.out,
+            preset=args.preset,
+            max_dim_px=args.size,
+            roi_mm=roi_mm,
+            highlight_net=args.net,
+        )
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    payload = {
+        "status": "ok",
+        "output": str(saved),
+        "preset": args.preset,
+        "board": model.summary_mm(),
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        b = payload["board"]
+        print(
+            f"Rendered [{args.preset}] -> {saved}\n"
+            f"  board={b['title']} ({b['width_mm']}x{b['height_mm']} mm, {b['copper_layer_count']}L) "
+            f"components={b['counts']['components']} pads={b['counts']['pads']} "
+            f"tracks={b['counts']['tracks']} vias={b['counts']['vias']} "
+            f"pours={b['counts']['pours_with_copper']}/{b['counts']['pours']} "
+            f"build={b['build_ms']}ms"
+        )
+    return 0
+
+
 def _cmd_unimplemented(milestone: str, feature: str) -> int:
     payload = {
         "status": "not_implemented",
@@ -158,16 +216,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--out", default="./report", help="Directory for Markdown/HTML and PNG outputs.")
     p_audit.set_defaults(handler=lambda _a: _cmd_unimplemented("Week 2", "audit"))
 
-    p_render = sub.add_parser("render", help="[Week 3] Render a VLM visual-prompting diagnostic PNG crop.")
-    p_render.add_argument("project", help="Path to an .eprj3 project.")
+    p_render = sub.add_parser("render", help="Render a PCB board view or ROI crop to PNG.")
+    p_render.add_argument("project", help="Path to an .eprj3 folder, .eprj3 file, or .epcb2 file.")
     p_render.add_argument(
         "--preset",
-        choices=["silkscreen_audit", "return_path_audit", "power_loop_audit", "congestion_map"],
-        default="silkscreen_audit",
+        choices=list(VALID_PRESETS),
+        default="overview",
+        help="Layer rendering preset (overview / top / bottom / inner).",
     )
-    p_render.add_argument("--net", default=None, help="Target net name to highlight.")
-    p_render.add_argument("--out", default="crop.png", help="Output PNG path.")
-    p_render.set_defaults(handler=lambda _a: _cmd_unimplemented("Week 3", "render"))
+    p_render.add_argument("--net", default=None, help="Highlight a specific net name.")
+    p_render.add_argument(
+        "--roi",
+        default=None,
+        help="Optional crop box in mm: xmin,ymin,xmax,ymax.",
+    )
+    p_render.add_argument("--size", type=int, default=1600, help="Max output dimension in pixels.")
+    p_render.add_argument("--board-index", type=int, default=0, help="Index when project has multiple .epcb2 files.")
+    p_render.add_argument("--out", default="board.png", help="Output PNG path.")
+    p_render.add_argument("--json", action="store_true", help="Output render metadata as JSON.")
+    p_render.set_defaults(handler=_cmd_render)
 
     p_fix = sub.add_parser("fix-silkscreen", help="[Week 4] Auto-reposition colliding silkscreen labels.")
     p_fix.add_argument("project", help="Path to an .eprj3 project.")
