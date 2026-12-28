@@ -131,7 +131,7 @@ uv run pcb-eye doctor
 ### 3. 一键跑通全量测试、Benchmark 与 3 分钟演示闭环
 
 ```bash
-# 运行全部 37 项单元与真实板集成测试 + Ruff 代码检查
+# 运行全部 38 项单元与真实板集成测试 + Ruff 代码检查
 uv run ruff check .
 uv run pytest -v
 
@@ -238,7 +238,7 @@ claude mcp add pcb-eye -- uv --directory /绝对路径/到/jlcaitool run pcb-eye
 | **AC-05** | 丝印自动避让写回 + 安全护栏闭环 | `--dry-run` 对比图、`--apply` 快照备份、官方 `validate-source.js` 差分校验、`rollback` 回滚与客户端 DRC 复验 | ✅ **已完成**（真实 4 层板 `16 -> 0` 冲突 + `delta=0` + **JLCEDA Pro 4.1.140 实机无头 DRC 0 新增违规** + SHA-256 精确回滚） |
 | **AC-06** | P1 空间原语（近邻/空位/拥塞/板边） | 输出拥塞热力图、板边高危器件清单及可用空位推荐坐标 | ✅ **已完成**（`query` / `free-space` / `edge_congestion` + **10/10 MCP 工具全部就绪**） |
 | **AC-07** | Benchmark 量化评测（≥3 真实工程） | ≥3 个真实 `.eprj3` 工程 + 15~20 个缺陷用例完成对比报告 | ✅ **已完成**（3 真实板 + 20 用例 **100% Recall / 0% FPR / 0.000mm 误差**，见 [benchmark_report.md](benchmarks/results/benchmark_report.md)） |
-| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + [3 分钟演示脚本](docs/demo-script.md) + [一键演示脚本](scripts/run_demo.ps1) + 37/37 单测通过） |
+| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + [3 分钟演示脚本](docs/demo-script.md) + [一键演示脚本](scripts/run_demo.ps1) + 38/38 单测通过） |
 
 ---
 
@@ -285,7 +285,7 @@ jlcaitool/
 │   ├── fetch_samples.py                   # 一键稀疏拉取 3 份官方真实 .eprj3 工程
 │   ├── run_benchmark.py                   # 3 真实板 + 20 用例 + 500 器件压测自动化评测脚本
 │   └── results/                           # 自动生成的量化对比报告 (MD + JSON)
-└── tests/                                 # 37 项单元与真实板集成回归测试
+└── tests/                                 # 38 项单元与真实板集成回归测试
 ```
 
 ---

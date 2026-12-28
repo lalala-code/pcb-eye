@@ -1,4 +1,4 @@
-"""Tests for Week-4 silkscreen auto-fixer, backup/rollback, differential validator, P1 analyzers, and 8/8 MCP tools."""
+"""Tests for Week-4 silkscreen auto-fixer, backup/rollback, differential validator, P1 analyzers, and MCP tools."""
 
 from __future__ import annotations
 

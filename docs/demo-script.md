@@ -29,7 +29,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run_demo.ps1
   uv run pcb-eye inspect benchmarks/samples/case-03-rev3-4layer --probe
   ```
 - **口播要点**：
-  > 「大家好，这是 **pcb-eye** —— 一个给所有 PCB AI Agent 装上“眼睛”的**零训练空间感知与视觉审查引擎**。现在主流 PCB Agent 直接读 `.epcb2` 文本会有上百万 Token、根本塞不进上下文；直接喂整板图给 VLM，内层参考平面 100% 被遮挡，小过孔、丝印压焊盘只有几个像素，模型极易幻觉。`pcb-eye` 不训练任何模型、无需 GPU，把**确定性计算几何**与 **Set-of-Mark 视觉提示渲染** 封装为 CLI + 8 个 MCP 工具。」
+  > 「大家好，这是 **pcb-eye** —— 一个给所有 PCB AI Agent 装上“眼睛”的**零训练空间感知与视觉审查引擎**。现在主流 PCB Agent 直接读 `.epcb2` 文本会有上百万 Token、根本塞不进上下文；直接喂整板图给 VLM，内层参考平面 100% 被遮挡，小过孔、丝印压焊盘只有几个像素，模型极易幻觉。`pcb-eye` 不训练任何模型、无需 GPU，把**确定性计算几何**与 **Set-of-Mark 视觉提示渲染** 封装为 12 命令 CLI + 10 个原子 MCP 工具。」
 
 ---
 
@@ -80,6 +80,6 @@ powershell -ExecutionPolicy Bypass -File scripts/run_demo.ps1
 
 ### 第 5 幕（2:30 – 3:00）：量化 Benchmark 与 MCP 生态接入收尾
 
-- **画面操作**：展示 [benchmarks/results/benchmark_report.md](../benchmarks/results/benchmark_report.md) 关键结论表，或在 Claude Code / Cursor 中展示 `pcb-eye mcp` 已注册的 8 个工具与 [SKILL.md](../skills/pcb-visual-review/SKILL.md)。
+- **画面操作**：展示 [benchmarks/results/benchmark_report.md](../benchmarks/results/benchmark_report.md) 关键结论表，或在 Claude Code / Cursor 中展示 `pcb-eye mcp` 已注册的 10 个工具与 [SKILL.md](../skills/pcb-visual-review/SKILL.md)。
 - **口播要点**：
   > 「我们在 3 份官方真实工程与 20 项 Ground-Truth 用例上完成实测：缺陷检出率 **100%**、阴性对照误报率 **0%**、坐标定位误差均值 **0.000 mm**；500 器件 4 层压测板端到端仅 **1.13 秒**、峰值内存 **11.5 MB**。所有能力均已开源并支持通过一行配置接入 Claude Code、Cursor、QwenCode 等任意 MCP 客户端。欢迎试用 `pcb-eye`，谢谢大家！」

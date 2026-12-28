@@ -290,6 +290,29 @@ def test_mcp_all_10_tools_registered_and_rollback_callable() -> None:
     assert len(names) == 10
 
 
+def test_validate_source_file_falls_back_to_lceda_pro(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When validate-source.js / node is unavailable, `pcb-eye validate` falls back to `lceda-pro format validate`."""
+    from pcb_eye.bridge import lceda_cli, validator
+
+    pcb = tmp_path / "b.epcb2"
+    pcb.write_text('{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","uuid":"u1"}\n', encoding="utf-8")
+    fake_exe = tmp_path / "lceda-pro.exe"
+    fake_exe.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(validator, "find_validator_script", lambda _p=None: None)
+    monkeypatch.setattr(lceda_cli, "find_lceda_pro_executable", lambda _p=None: fake_exe)
+    monkeypatch.setattr(
+        lceda_cli,
+        "validate_source_with_lceda_pro",
+        lambda _fp, **_kw: {"ok": True, "exit_code": 0, "summary": {"error": 0}, "problems": []},
+    )
+    res = validator.validate_source_file(pcb)
+    assert res["ok"] is True
+    assert res["summary"]["error"] == 0
+
+
 def test_lceda_pro_drc_bridge_mocked_closed_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Unit test for JLCEDA Pro headless DRC bridge ensuring session open -> invoke -> close lifecycle."""
     from pcb_eye.bridge import lceda_cli

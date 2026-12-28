@@ -127,10 +127,23 @@ def validate_source_file(
     max_problems: int | None = None,
     validator_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Validate an `.epcb2` / `.esch2` / `.epan2` source file via official `validate-source.js`."""
+    """Validate an `.epcb2` / `.esch2` / `.epan2` source file via official `validate-source.js` or `lceda-pro format validate`."""
     target = Path(file_path).expanduser().resolve()
     if not target.is_file():
         raise FileNotFoundError(f"Source file does not exist: {target}")
+
+    script = find_validator_script(validator_path)
+    if script is None or shutil.which("node") is None:
+        from pcb_eye.bridge.lceda_cli import (
+            find_lceda_pro_executable,
+            validate_source_with_lceda_pro,
+        )
+
+        lceda_exe = find_lceda_pro_executable()
+        if lceda_exe is not None:
+            return validate_source_with_lceda_pro(
+                target, lenient=lenient, lceda_path=lceda_exe
+            )
 
     flags = _build_flags(
         doc_type=doc_type,
