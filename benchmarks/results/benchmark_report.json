@@ -1,0 +1,624 @@
+{
+  "benchmark_version": "1.0",
+  "summary": {
+    "total_cases": 20,
+    "cases_passed": 20,
+    "confusion_matrix": {
+      "tp": 15,
+      "fp": 0,
+      "tn": 5,
+      "fn": 0
+    },
+    "recall_pct": 100.0,
+    "precision_pct": 100.0,
+    "false_positive_rate_pct": 0.0,
+    "f1_pct": 100.0,
+    "localization_error_mm": {
+      "mean": 0.0,
+      "max": 0.001
+    },
+    "naive_vlm_observability": {
+      "evaluated_defect_cases": 13,
+      "inner_or_bottom_occluded_in_top_view": 4,
+      "sub_vit_patch_or_occluded_count": 7,
+      "avg_roi_optical_magnification_x": 3.54,
+      "pcb_eye_4l_token_reduction_pct": 99.45,
+      "pcb_eye_4l_raw_tokens_est": 1248341,
+      "pcb_eye_4l_compact_tokens_est": 7682
+    },
+    "writeback_guardrail": {
+      "real_boards_tested": 3,
+      "differential_validator_pass_rate_pct": 100.0,
+      "sha256_rollback_pass_rate_pct": 100.0,
+      "case_03_conflicts_before_after": [
+        16,
+        0
+      ]
+    },
+    "stress_500comp_total_ms": 1130.3,
+    "stress_500comp_peak_mb": 11.55
+  },
+  "real_boards": [
+    {
+      "board": "case-01-eprj3-example",
+      "copper_layers": 2,
+      "components": 12,
+      "pads": 25,
+      "tracks": 2,
+      "vias": 0,
+      "silk_texts": 12,
+      "board_size_mm": [
+        37.47,
+        23.88
+      ],
+      "raw_epcb2_kb": 129.5,
+      "raw_lines": 565,
+      "malformed_lines": 0,
+      "raw_text_tokens_est": 32940,
+      "pcb_eye_json_tokens_est": 1573,
+      "token_reduction_pct": 95.22,
+      "timing_ms": {
+        "parse": 12.7,
+        "ir_build": 57.0,
+        "full_audit": 18.6,
+        "total_audit": 88.3,
+        "diag_render": 44.2
+      },
+      "peak_memory_mb": 1.14,
+      "findings_by_check": {
+        "summary": 0,
+        "silkscreen": 0,
+        "return_path": 0,
+        "decoupling": 0,
+        "edge_congestion": 5
+      },
+      "total_findings": 5,
+      "full_board_px_per_mm": 24.13,
+      "roi_crop_px_per_mm": 21.8,
+      "optical_magnification_x": 0.9,
+      "silkscreen_autofix": {
+        "conflicts_before": 0,
+        "conflicts_after": 0,
+        "conflicts_resolved": 0,
+        "moved_count": 0,
+        "validator_passed": true,
+        "validator_delta": 0,
+        "rollback_sha256_exact": true
+      }
+    },
+    {
+      "board": "case-02-ra6e2-mcu",
+      "copper_layers": 2,
+      "components": 35,
+      "pads": 164,
+      "tracks": 677,
+      "vias": 113,
+      "silk_texts": 92,
+      "board_size_mm": [
+        53.34,
+        22.86
+      ],
+      "raw_epcb2_kb": 2185.9,
+      "raw_lines": 5920,
+      "malformed_lines": 0,
+      "raw_text_tokens_est": 557001,
+      "pcb_eye_json_tokens_est": 8106,
+      "token_reduction_pct": 98.54,
+      "timing_ms": {
+        "parse": 141.9,
+        "ir_build": 169.2,
+        "full_audit": 254.6,
+        "total_audit": 565.8,
+        "diag_render": 97.1
+      },
+      "peak_memory_mb": 19.76,
+      "findings_by_check": {
+        "summary": 0,
+        "silkscreen": 2,
+        "return_path": 17,
+        "decoupling": 5,
+        "edge_congestion": 5
+      },
+      "total_findings": 29,
+      "full_board_px_per_mm": 16.95,
+      "roi_crop_px_per_mm": 42.07,
+      "optical_magnification_x": 2.48,
+      "silkscreen_autofix": {
+        "conflicts_before": 1,
+        "conflicts_after": 0,
+        "conflicts_resolved": 1,
+        "moved_count": 1,
+        "validator_passed": true,
+        "validator_delta": 0,
+        "rollback_sha256_exact": true
+      }
+    },
+    {
+      "board": "case-03-rev3-4layer",
+      "copper_layers": 4,
+      "components": 295,
+      "pads": 719,
+      "tracks": 2475,
+      "vias": 380,
+      "silk_texts": 97,
+      "board_size_mm": [
+        96.52,
+        49.53
+      ],
+      "raw_epcb2_kb": 4907.0,
+      "raw_lines": 28631,
+      "malformed_lines": 0,
+      "raw_text_tokens_est": 1248341,
+      "pcb_eye_json_tokens_est": 6917,
+      "token_reduction_pct": 99.45,
+      "timing_ms": {
+        "parse": 434.0,
+        "ir_build": 1271.1,
+        "full_audit": 378.2,
+        "total_audit": 2083.3,
+        "diag_render": 166.2
+      },
+      "peak_memory_mb": 41.56,
+      "findings_by_check": {
+        "summary": 0,
+        "silkscreen": 20,
+        "return_path": 5,
+        "decoupling": 5,
+        "edge_congestion": 5
+      },
+      "total_findings": 35,
+      "full_board_px_per_mm": 9.37,
+      "roi_crop_px_per_mm": 89.74,
+      "optical_magnification_x": 9.58,
+      "silkscreen_autofix": {
+        "conflicts_before": 16,
+        "conflicts_after": 0,
+        "conflicts_resolved": 16,
+        "moved_count": 16,
+        "validator_passed": true,
+        "validator_delta": 0,
+        "rollback_sha256_exact": true
+      }
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "BENCH-SILK-01",
+      "category": "silkscreen",
+      "source_board": "case-01-eprj3-example (mutated)",
+      "description": "TopSilk label directly over real Top SMD pad",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "SILK_OVER_PAD"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 0.6,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": 24.13,
+      "defect_px_full_board": 14.5,
+      "roi_px_per_mm": 75.33,
+      "defect_px_roi": 45.2,
+      "naive_vlm_visibility_issue": "Small overlap (<14px patch on dense boards) obscured by copper/silk clutter"
+    },
+    {
+      "case_id": "BENCH-SILK-02",
+      "category": "silkscreen",
+      "source_board": "case-02-ra6e2-mcu (mutated)",
+      "description": "TopSilk label directly over real via annular ring",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "SILK_OVER_VIA"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 0.5,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": 16.95,
+      "defect_px_full_board": 8.5,
+      "roi_px_per_mm": 75.33,
+      "defect_px_roi": 37.7,
+      "naive_vlm_visibility_issue": "0.5mm via is <10px wide in full-board view; sub-patch for ViT"
+    },
+    {
+      "case_id": "BENCH-SILK-03",
+      "category": "silkscreen",
+      "source_board": "case-02-ra6e2-mcu (mutated)",
+      "description": "BottomSilk label overlapping real Bottom-layer SMD pad",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "SILK_OVER_PAD"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 0.6,
+      "inner_layer_occluded": true,
+      "full_board_px_per_mm": 16.95,
+      "defect_px_full_board": 10.2,
+      "roi_px_per_mm": 75.33,
+      "defect_px_roi": 45.2,
+      "naive_vlm_visibility_issue": "Bottom-layer defect invisible in standard Top-view board image"
+    },
+    {
+      "case_id": "BENCH-SILK-04",
+      "category": "silkscreen",
+      "source_board": "case-01-eprj3-example (mutated)",
+      "description": "Two colliding TopSilk text labels overlapping",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "SILK_OVER_TEXT"
+      ],
+      "localization_error_mm": 0.001,
+      "defect_span_mm": 1.2,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": 24.13,
+      "defect_px_full_board": 29.0,
+      "roi_px_per_mm": 75.33,
+      "defect_px_roi": 90.4,
+      "naive_vlm_visibility_issue": "Overlapping 1mm characters blur together on full-board screenshots"
+    },
+    {
+      "case_id": "BENCH-SILK-05",
+      "category": "silkscreen",
+      "source_board": "case-01-eprj3-example (mutated)",
+      "description": "TopSilk text clipped by board edge / milling outline",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "SILK_OVER_BOARD_EDGE"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 1.0,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": 24.13,
+      "defect_px_full_board": 24.1,
+      "roi_px_per_mm": 64.57,
+      "defect_px_roi": 64.6,
+      "naive_vlm_visibility_issue": "Sub-millimeter outline clipping easily missed without crisp boundary mask"
+    },
+    {
+      "case_id": "BENCH-SILK-06",
+      "category": "silkscreen",
+      "source_board": "synthetic-clean-2L",
+      "description": "[Negative Control] Clean TopSilk clear of pads, vias, text, and board edge",
+      "expected_positive": false,
+      "detected_positive": false,
+      "passed": true,
+      "matched_codes": [],
+      "localization_error_mm": null,
+      "defect_span_mm": null,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": null,
+      "defect_px_full_board": null,
+      "roi_px_per_mm": null,
+      "defect_px_roi": null,
+      "naive_vlm_visibility_issue": ""
+    },
+    {
+      "case_id": "BENCH-RET-01",
+      "category": "return_path",
+      "source_board": "synthetic-4L-split",
+      "description": "USB_DP on Top crossing 3.0mm split between Inner1 GND & 5V planes",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "RETURN_PATH_PLANE_SPLIT"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 3.05,
+      "inner_layer_occluded": true,
+      "full_board_px_per_mm": 29.66,
+      "defect_px_full_board": 0.0,
+      "roi_px_per_mm": 56.5,
+      "defect_px_roi": 172.3,
+      "naive_vlm_visibility_issue": "Inner1 reference plane split is 100% occluded on Top-view board image"
+    },
+    {
+      "case_id": "BENCH-RET-02",
+      "category": "return_path",
+      "source_board": "synthetic-4L-void",
+      "description": "SPI_CLK extending 10.16mm outside Inner1 GND reference pour",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "RETURN_PATH_VOID"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 10.16,
+      "inner_layer_occluded": true,
+      "full_board_px_per_mm": 29.66,
+      "defect_px_full_board": 0.0,
+      "roi_px_per_mm": 45.2,
+      "defect_px_roi": 459.2,
+      "naive_vlm_visibility_issue": "Inner1 copper pour void is invisible without dedicated layer extraction"
+    },
+    {
+      "case_id": "BENCH-RET-03",
+      "category": "return_path",
+      "source_board": "case-03-rev3-4layer (real defect)",
+      "description": "Real 4-layer board USB_DM crossing Inner1 GND pour void (2.53mm)",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "RETURN_PATH_VOID"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 2.53,
+      "inner_layer_occluded": true,
+      "full_board_px_per_mm": 9.37,
+      "defect_px_full_board": 0.0,
+      "roi_px_per_mm": 89.74,
+      "defect_px_roi": 227.1,
+      "naive_vlm_visibility_issue": "Real 4L Inner1 void 100% hidden under Top soldermask/copper"
+    },
+    {
+      "case_id": "BENCH-RET-04",
+      "category": "return_path",
+      "source_board": "synthetic-4L-clean",
+      "description": "[Negative Control] USB_DP over solid continuous Inner1 GND plane",
+      "expected_positive": false,
+      "detected_positive": false,
+      "passed": true,
+      "matched_codes": [],
+      "localization_error_mm": null,
+      "defect_span_mm": null,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": null,
+      "defect_px_full_board": null,
+      "roi_px_per_mm": null,
+      "defect_px_roi": null,
+      "naive_vlm_visibility_issue": ""
+    },
+    {
+      "case_id": "BENCH-RET-05",
+      "category": "return_path",
+      "source_board": "synthetic-4L-power-filter",
+      "description": "[Negative Control] USB_VBUS power rail crossing split excluded from HS audit",
+      "expected_positive": false,
+      "detected_positive": false,
+      "passed": true,
+      "matched_codes": [],
+      "localization_error_mm": null,
+      "defect_span_mm": null,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": null,
+      "defect_px_full_board": null,
+      "roi_px_per_mm": null,
+      "defect_px_roi": null,
+      "naive_vlm_visibility_issue": ""
+    },
+    {
+      "case_id": "BENCH-DEC-01",
+      "category": "decoupling",
+      "source_board": "case-02-ra6e2-mcu (real defect)",
+      "description": "Real RA6E2 fake-close trap: U1.42->C7 Euclidean 0.88mm vs routed 8.28mm",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "DECOUPLING_FAKE_CLOSE_LOOP"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 0.88,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": 16.95,
+      "defect_px_full_board": 14.9,
+      "roi_px_per_mm": 90.4,
+      "defect_px_roi": 79.6,
+      "naive_vlm_visibility_issue": "Looks visually adjacent (<0.9mm); only topological graph proves 8.28mm detour"
+    },
+    {
+      "case_id": "BENCH-DEC-02",
+      "category": "decoupling",
+      "source_board": "synthetic-2L-detour",
+      "description": "Long meandering 3V3 decoupling loop (>25mm) between U1.1 and C1",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "DECOUPLING_LONG_LOOP"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 10.16,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": 29.66,
+      "defect_px_full_board": 301.3,
+      "roi_px_per_mm": 50.22,
+      "defect_px_roi": 510.3,
+      "naive_vlm_visibility_issue": "VLM cannot trace exact copper net length across vias/pours"
+    },
+    {
+      "case_id": "BENCH-DEC-03",
+      "category": "decoupling",
+      "source_board": "synthetic-2L-nocap",
+      "description": "IC power pin U1.1 on 1V8 rail has zero decoupling capacitors on net",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "DECOUPLING_NO_CAP_ON_RAIL"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 1.0,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": 29.66,
+      "defect_px_full_board": 29.7,
+      "roi_px_per_mm": 75.33,
+      "defect_px_roi": 75.3,
+      "naive_vlm_visibility_issue": "Absent net-level capacitor cannot be confirmed from unlabeled board image"
+    },
+    {
+      "case_id": "BENCH-DEC-04",
+      "category": "decoupling",
+      "source_board": "synthetic-2L-clean",
+      "description": "[Negative Control] Compact 4.1mm direct VCC+GND decoupling loop",
+      "expected_positive": false,
+      "detected_positive": false,
+      "passed": true,
+      "matched_codes": [],
+      "localization_error_mm": null,
+      "defect_span_mm": null,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": null,
+      "defect_px_full_board": null,
+      "roi_px_per_mm": null,
+      "defect_px_roi": null,
+      "naive_vlm_visibility_issue": ""
+    },
+    {
+      "case_id": "BENCH-EDGE-01",
+      "category": "edge_congestion",
+      "source_board": "synthetic-2L-edge",
+      "description": "Fragile MLCC C1 placed 0.38mm from board V-Cut edge (<1.0mm limit)",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "FRAGILE_MLCC_NEAR_BOARD_EDGE"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 0.38,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": 29.66,
+      "defect_px_full_board": 11.3,
+      "roi_px_per_mm": 75.33,
+      "defect_px_roi": 28.6,
+      "naive_vlm_visibility_issue": "0.38mm edge clearance cannot be reliably gauged without mm rulers"
+    },
+    {
+      "case_id": "BENCH-DFM-01",
+      "category": "summary_dfm",
+      "source_board": "synthetic-2L-via",
+      "description": "0.152mm drill via on 2-layer board triggers JLCEDA extra-fee threshold (<0.30mm)",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "JLC_SMALL_VIA_COST_RISK"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 0.15,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": 29.66,
+      "defect_px_full_board": 4.4,
+      "roi_px_per_mm": 90.4,
+      "defect_px_roi": 13.6,
+      "naive_vlm_visibility_issue": "0.15mm vs 0.30mm drill hole difference is ~4px; impossible to judge visually"
+    },
+    {
+      "case_id": "BENCH-EDGE-03",
+      "category": "edge_congestion",
+      "source_board": "synthetic-2L-clean",
+      "description": "[Negative Control] MLCC 10mm from edge + 0.35mm standard via",
+      "expected_positive": false,
+      "detected_positive": false,
+      "passed": true,
+      "matched_codes": [],
+      "localization_error_mm": null,
+      "defect_span_mm": null,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": null,
+      "defect_px_full_board": null,
+      "roi_px_per_mm": null,
+      "defect_px_roi": null,
+      "naive_vlm_visibility_issue": ""
+    },
+    {
+      "case_id": "BENCH-FREE-01",
+      "category": "free_space",
+      "source_board": "case-03-rev3-4layer (real 4L)",
+      "description": "MER find_free_space(5x4mm, top) returns collision-free slot verified by Shapely",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "MER_COLLISION_FREE"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": null,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": null,
+      "defect_px_full_board": null,
+      "roi_px_per_mm": null,
+      "defect_px_roi": null,
+      "naive_vlm_visibility_issue": "VLM cannot guarantee zero-overlap mm placement coordinates on dense 295-part board"
+    },
+    {
+      "case_id": "BENCH-FIX-01",
+      "category": "closed_loop_fix",
+      "source_board": "case-03-rev3-4layer (real 4L)",
+      "description": "Closed-loop silkscreen fix (16->0 conflicts) + validate-source.js delta=0 + SHA-256 rollback",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "SILK_FIX_VERIFIED_ZERO_DELTA"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": null,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": null,
+      "defect_px_full_board": null,
+      "roi_px_per_mm": null,
+      "defect_px_roi": null,
+      "naive_vlm_visibility_issue": "Naive VLM has no safe writeback, ticket sequencing, validator guardrail, or rollback"
+    }
+  ],
+  "stress_and_edge": {
+    "stress_500_components": {
+      "board": "synthetic-500comp-4layer",
+      "size_mm": [
+        120.0,
+        90.0
+      ],
+      "raw_lines": 5470,
+      "components": 500,
+      "pads": 1050,
+      "tracks": 2500,
+      "vias": 400,
+      "silk_texts": 500,
+      "total_findings": 131,
+      "render_px": [
+        1025,
+        796
+      ],
+      "timing_ms": {
+        "parse": 51.9,
+        "ir_build": 378.4,
+        "full_audit": 510.2,
+        "render_1024": 189.8,
+        "total": 1130.3
+      },
+      "peak_memory_mb": 11.55
+    },
+    "edge_resilience": [
+      {
+        "case": "empty_board",
+        "malformed_lines_captured": 0,
+        "graceful_no_crash": true,
+        "fixer_status": "dry_run_ready"
+      },
+      {
+        "case": "malformed_mixed",
+        "malformed_lines_captured": 2,
+        "graceful_no_crash": true,
+        "fixer_status": "dry_run_ready"
+      },
+      {
+        "case": "no_outline_only_tracks",
+        "malformed_lines_captured": 0,
+        "graceful_no_crash": true,
+        "fixer_status": "dry_run_ready"
+      }
+    ]
+  }
+}

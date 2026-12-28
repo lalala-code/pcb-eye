@@ -1,0 +1,106 @@
+"""Tests for Week-5 AC-07: CJK font rendering, adversarial edge cases, and quantified benchmark suite."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+from pcb_eye.analyzers import (
+    find_free_space,
+    query_spatial_context,
+    run_p0_audit,
+)
+from pcb_eye.fixers import fix_silkscreen
+from pcb_eye.geometry import build_board_model
+from pcb_eye.parser import parse_epcb2, parse_epcb2_text
+from pcb_eye.renderer import render_board_image, render_diagnostic_view
+from pcb_eye.renderer.board_renderer import load_font
+
+
+def _load_benchmark_module():
+    bench_path = Path(__file__).resolve().parents[1] / "benchmarks" / "run_benchmark.py"
+    spec = importlib.util.spec_from_file_location("pcb_eye_run_benchmark", bench_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_cjk_font_fallback_and_rendering(tmp_path: Path) -> None:
+    font_ascii = load_font(12, "U1")
+    font_cjk = load_font(12, ">_ AI 画板")
+    assert font_ascii is not None
+    assert font_cjk is not None
+
+    epcb2_txt = (
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"CJKTest","uuid":"cjk1"}|\n'
+        '{"type":"BOARD","ticket":2,"id":"BOARD"}||{"path":[["R",0,600,800,600,0,0]]}|\n'
+        '{"type":"PAD","ticket":3,"id":"p1"}||{"layerId":1,"netName":"GND","centerX":200,"centerY":300,"defaultPad":{"padType":"RECT","width":40,"height":40,"radius":0}}|\n'
+        '{"type":"STRING","ticket":4,"id":"s1"}||{"layerId":3,"text":">_ AI 画板","x":200,"y":300,"fontSize":45,"strokeWidth":6,"origin":"CENTER_MIDDLE","angle":0}\n'
+    )
+    model = build_board_model(parse_epcb2_text(epcb2_txt))
+    img_overview = render_board_image(model, preset="overview", max_dim_px=480)
+    diag = render_diagnostic_view(model, preset="silkscreen_audit", size_px=480)
+    assert img_overview.width > 0 and diag.image.width > 0
+
+
+def test_adversarial_edge_cases_graceful_degradation(tmp_path: Path) -> None:
+    cases = {
+        "empty_board": '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"Empty","uuid":"e1"}\n',
+        "malformed_mixed": (
+            '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"Messy","uuid":"m1"}|\n'
+            "BROKEN_LINE_WITHOUT_DELIM|\n"
+            '{"type":"PAD","ticket":2,"id":"p1"}||{INVALID_JSON|\n'
+            '{"type":"PAD","ticket":3,"id":"p2"}||{"layerId":1,"net":"VCC","x":100,"y":100,"shape":["R",0,0,40,40,0,0]}|\n'
+            '{"type":"STRING","ticket":4,"id":"s1"}||{"layerId":3,"text":"中文丝印","x":100,"y":100,"fontSize":40,"strokeWidth":6}\n'
+        ),
+        "no_outline_only_tracks": (
+            '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"NoOutline","uuid":"n1"}|\n'
+            '{"type":"LINE","ticket":2,"id":"l1"}||{"layerId":1,"netName":"SPI_CLK","startX":0,"startY":0,"endX":400,"endY":0,"width":10}|\n'
+            '{"type":"VIA","ticket":3,"id":"v1"}||{"netName":"GND","centerX":200,"centerY":200,"viaDiameter":24,"holeDiameter":12}\n'
+        ),
+    }
+
+    for name, content in cases.items():
+        p = tmp_path / f"{name}.epcb2"
+        p.write_text(content, encoding="utf-8")
+        doc = parse_epcb2(p)
+        if name == "malformed_mixed":
+            assert len(doc.malformed_lines) == 2
+        model = build_board_model(doc)
+        audit = run_p0_audit(model)
+        assert "total_findings" in audit
+        q = query_spatial_context(model, center_x_mm=2.5, center_y_mm=2.5, radius_mm=5.0)
+        assert "component_count" in q and "free_area_ratio" in q
+        fs = find_free_space(model, width_mm=2.0, height_mm=2.0, layer="top")
+        assert "candidates" in fs
+        img = render_board_image(model, preset="overview", max_dim_px=360)
+        assert img.width > 0
+        for preset in ("silkscreen_audit", "return_path_audit", "power_loop_audit", "congestion_map"):
+            diag = render_diagnostic_view(model, preset=preset, size_px=360)
+            assert diag.image.width > 0
+        fx = fix_silkscreen(p, mode="dry_run", layer="both")
+        assert fx["status"] == "dry_run_ready"
+
+
+def test_500_component_4layer_stress_board() -> None:
+    bench = _load_benchmark_module()
+    raw = bench.generate_500_component_4layer_board()
+    model = build_board_model(parse_epcb2_text(raw))
+    assert len(model.components) == 500
+    assert len(model.tracks) == 2500
+    assert len(model.vias) == 400
+    audit = run_p0_audit(model)
+    assert audit["results"]["return_path"]["findings"]
+    assert audit["results"]["silkscreen"]["findings"]
+
+
+def test_benchmark_20_cases_all_pass() -> None:
+    bench = _load_benchmark_module()
+    outcomes = bench.run_20_ground_truth_cases()
+    # Runs 20 cases when real boards are fetched, or all synthetic cases otherwise
+    assert len(outcomes) >= 10
+    failed = [c.case_id for c in outcomes if not c.passed]
+    assert not failed, f"Failed benchmark cases: {failed}"

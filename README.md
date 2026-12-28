@@ -150,7 +150,7 @@ uv run pytest
 | AC-04 | VLM 视觉提示渲染器 + MCP 联调 | 支持 4 套预设视图与 Set-of-Mark 坐标网格标注；通过 FastMCP 接入主流 AI 客户端实测看图审板 | Week 3 | ✅ 已完成（4 套 VLM 诊断视图 + `#1/#2` 编号网格 + 前后拼接器 + MCP `ImageContent` 实测通过） |
 | AC-05 | 丝印自动避让写回 + 安全护栏闭环 | 支持 `--dry-run` 拼接对比图、`--apply` 自动快照、官方 `validate-source.js` 校验、`rollback` 一键回滚及嘉立创EDA打开过 DRC | Week 4 | ✅ 已完成（真实 4 层板 16 处冲突一键修复 + 官方差分校验 `delta=0` + SHA-256 回滚） |
 | AC-06 | P1 空间原语（近邻/空位/拥塞/板边） | 输出拥塞热力图、板边高危器件清单及可用空位推荐坐标 | Week 4 | ✅ 已完成（`query` / `free-space` / `edge_congestion` + 8/8 MCP 工具全部上线） |
-| AC-07 | Benchmark 量化评测（≥3 真实工程） | 在 ≥3 个真实 `.eprj3` 工程及 15~20 个缺陷用例上完成「裸 VLM 全图」vs「接入 `pcb-eye`」对比报告 | Week 5 | ⬜ 待开发 |
+| AC-07 | Benchmark 量化评测（≥3 真实工程） | 在 ≥3 个真实 `.eprj3` 工程及 15~20 个缺陷用例上完成「裸 VLM 全图」vs「接入 `pcb-eye`」对比报告 | Week 5 | ✅ 已完成（3 块真实官方板 + 20 用例 **100% Recall / 0% FPR / 0.000mm 误差** + 500 器件 4L 1.13s 压测，详见 [benchmark_report.md](benchmarks/results/benchmark_report.md)） |
 | AC-08 | 交付文档与实机演示视频 | 补齐完整复现指南、失败处理记录、目标验收结果与 3 分钟真机实操演示视频 | Week 6 | ⬜ 待开发 |
 
 ---

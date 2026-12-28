@@ -24,6 +24,7 @@ from pcb_eye.renderer.board_renderer import (
     _choose_grid_step_mm,
     _draw_filled_geoms_with_holes,
     _draw_outline_geoms,
+    load_font,
 )
 
 DIAGNOSTIC_PRESETS: tuple[str, ...] = (
@@ -66,18 +67,8 @@ _BADGE_BG_WARN = (242, 158, 24, 255)
 _BADGE_BG_INFO = (42, 132, 232, 255)
 
 
-def _load_font(size: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    for candidate in (
-        "segoeui.ttf",
-        "arial.ttf",
-        "DejaVuSans.ttf",
-        "LiberationSans-Regular.ttf",
-    ):
-        try:
-            return ImageFont.truetype(candidate, size=size)
-        except OSError:
-            continue
-    return ImageFont.load_default(size=size)
+def _load_font(size: int, text: str = "") -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    return load_font(size, text)
 
 
 @dataclass
@@ -247,10 +238,11 @@ def _draw_som_badge(
     draw.text((bx - (7 if marker_num < 10 else 10), by - 7), label, fill=(255, 255, 255, 255), font=font)
 
     if tag_text:
-        font_sm = _load_font(11)
+        font_sm = _load_font(11, tag_text)
         pill_x = bx + r + 5
         pill_y = by - 9
-        pill_w = max(len(tag_text) * 6.5 + 10, 42)
+        text_w = draw.textlength(tag_text, font=font_sm)
+        pill_w = max(text_w + 12, 42)
         if pill_x + pill_w > mapper.width_px - 10:
             pill_x = bx - r - 5 - pill_w
         draw.rectangle(
@@ -494,13 +486,13 @@ def _render_silkscreen_audit(
     bad_texts = [t for t in visible_texts if t.record_id in bad_text_ids]
 
     draw = ImageDraw.Draw(canvas)
-    font_lbl = _load_font(12)
 
     if clean_texts:
         _draw_outline_geoms(draw, [t.geom for t in clean_texts], _SILK_OK_WHITE, mapper, width=2)
         for t in clean_texts:
             cx, cy = mapper.to_px(t.geom.centroid.x, t.geom.centroid.y)
-            draw.text((cx - 10, cy - 6), t.text[:12], fill=_SILK_OK_WHITE, font=font_lbl)
+            snippet = t.text[:12]
+            draw.text((cx - 10, cy - 6), snippet, fill=_SILK_OK_WHITE, font=_load_font(12, snippet))
 
     if bad_texts:
         _draw_filled_geoms_with_holes(canvas, [t.geom for t in bad_texts], _SILK_BAD_RED_FILL, mapper)
@@ -508,7 +500,8 @@ def _render_silkscreen_audit(
         _draw_outline_geoms(draw, [t.geom for t in bad_texts], _SILK_BAD_RED_EDGE, mapper, width=3)
         for t in bad_texts:
             cx, cy = mapper.to_px(t.geom.centroid.x, t.geom.centroid.y)
-            draw.text((cx - 10, cy - 6), t.text[:14], fill=(255, 255, 255, 255), font=font_lbl)
+            snippet = t.text[:14]
+            draw.text((cx - 10, cy - 6), snippet, fill=(255, 255, 255, 255), font=_load_font(12, snippet))
 
     if model.board_outline is not None:
         _draw_outline_geoms(draw, [model.board_outline], _DIAG_OUTLINE, mapper, width=2)
@@ -1046,16 +1039,17 @@ def compose_before_after(
 
     out = Image.new("RGBA", (w_total, h_total), _DIAG_BG)
     draw = ImageDraw.Draw(out)
-    font_title = _load_font(16)
-    font_lbl = _load_font(13)
+    font_title = _load_font(16, title)
+    font_before = _load_font(13, before_label)
+    font_after = _load_font(13, after_label)
 
     draw.text((gap, 12), f"pcb-eye | {title}", fill=_DIAG_HEADER, font=font_title)
-    draw.text((gap, top_bar + 4), before_label, fill=(255, 96, 108, 255), font=font_lbl)
+    draw.text((gap, top_bar + 4), before_label, fill=(255, 96, 108, 255), font=font_before)
     draw.text(
         (gap * 2 + before_img.width, top_bar + 4),
         after_label,
         fill=(56, 232, 124, 255),
-        font=font_lbl,
+        font=font_after,
     )
 
     y_img = top_bar + label_bar

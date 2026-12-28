@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -57,6 +58,39 @@ HIGHLIGHT_NET_COLOR = (255, 240, 56, 255)
 REGION_COLOR = (255, 92, 168, 70)
 
 VALID_PRESETS = ("overview", "top", "bottom", "inner")
+
+_LATIN_FONTS: tuple[str, ...] = (
+    "segoeui.ttf",
+    "arial.ttf",
+    "DejaVuSans.ttf",
+    "LiberationSans-Regular.ttf",
+)
+_CJK_FONTS: tuple[str, ...] = (
+    "msyh.ttc",
+    "NotoSansSC-VF.ttf",
+    "simhei.ttf",
+    "simsun.ttc",
+    "PingFang.ttc",
+    "NotoSansCJK-Regular.ttc",
+    "wqy-zenhei.ttc",
+)
+
+
+@lru_cache(maxsize=64)
+def _cached_font(size: int, prefer_cjk: bool) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    candidates = (_CJK_FONTS + _LATIN_FONTS) if prefer_cjk else (_LATIN_FONTS + _CJK_FONTS)
+    for candidate in candidates:
+        try:
+            return ImageFont.truetype(candidate, size=size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=size)
+
+
+def load_font(size: int, text: str = "") -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    """Load a crisp TrueType font, automatically switching to CJK fonts for non-ASCII labels."""
+    prefer_cjk = any(ord(ch) > 127 for ch in text)
+    return _cached_font(size, prefer_cjk)
 
 
 @dataclass(slots=True)
@@ -337,7 +371,7 @@ def render_board_image(
 
     # 7. Silkscreen graphics & text bboxes + labels
     draw = ImageDraw.Draw(canvas)
-    font = ImageFont.load_default()
+    font = load_font(11)
     for slid in silk_layers:
         scolor = SILK_COLORS.get(slid, (240, 240, 240, 220))
         gfx = [g.geom for g in model.silk_graphics if g.layer_id == slid]
@@ -351,7 +385,8 @@ def render_board_image(
             if show_silk_text_labels:
                 for st in texts:
                     cx, cy = mapper.to_px(st.geom.centroid.x, st.geom.centroid.y)
-                    draw.text((cx - 8, cy - 5), st.text[:12], fill=scolor, font=font)
+                    snippet = st.text[:12]
+                    draw.text((cx - 8, cy - 5), snippet, fill=scolor, font=load_font(11, snippet))
 
     # 8. Crisp board outline on top
     if model.board_outline is not None and not model.board_outline.is_empty:
