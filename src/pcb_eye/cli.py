@@ -8,6 +8,7 @@ import sys
 from collections.abc import Sequence
 
 from pcb_eye import __version__
+from pcb_eye.analyzers import ALL_P0_CHECKS, load_board_model, run_p0_audit, write_audit_outputs
 from pcb_eye.bridge import format_doctor_text, run_doctor, validate_source_file
 from pcb_eye.geometry import build_board_model
 from pcb_eye.parser import discover_project, inspect_project, parse_epcb2
@@ -157,6 +158,57 @@ def _cmd_render(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_audit(args: argparse.Namespace) -> int:
+    try:
+        checks = (
+            tuple(c.strip() for c in args.only.split(",") if c.strip())
+            if args.only
+            else ALL_P0_CHECKS
+        )
+        net_patterns = (
+            [p.strip() for p in args.net_patterns.split(",") if p.strip()]
+            if args.net_patterns
+            else None
+        )
+        model = load_board_model(args.project, board_index=args.board_index)
+        report = run_p0_audit(
+            model,
+            checks=checks,
+            silkscreen_layer=args.silk_layer,
+            net_patterns=net_patterns,
+            min_split_mm=args.min_split_mm,
+            max_loop_mm=args.max_loop_mm,
+        )
+        written = write_audit_outputs(report, args.out) if args.out else None
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if written is not None:
+        report["written_files"] = written
+
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+
+    sc = report["severity_counts"]
+    print(
+        f"pcb-eye audit [{report['title']}] -> {report['total_findings']} finding(s) "
+        f"(error={sc['error']}, warning={sc['warning']}, info={sc['info']})"
+    )
+    for name, sec in report["results"].items():
+        print(f"  - {name:<12}: {sec['finding_count']} finding(s) {sec['severity_counts']}")
+        for f in sec["findings"][:5]:
+            loc = f["location_mm"]
+            print(
+                f"      [{f['severity'].upper():<7}] {f['finding_id']} {f['code']} "
+                f"@ ({loc['x']},{loc['y']})mm: {f['summary']}"
+            )
+    if written is not None:
+        print(f"Report saved: {written['markdown']}")
+    return 0
+
+
 def _cmd_unimplemented(milestone: str, feature: str) -> int:
     payload = {
         "status": "not_implemented",
@@ -210,11 +262,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_validate.add_argument("--json", action="store_true", help="Output full validator JSON.")
     p_validate.set_defaults(handler=_cmd_validate)
 
-    p_audit = sub.add_parser("audit", help="[Week 2] Run deterministic spatial audits on an .eprj3 project.")
-    p_audit.add_argument("project", help="Path to an .eprj3 project.")
-    p_audit.add_argument("--all", action="store_true", help="Run all enabled spatial primitives.")
-    p_audit.add_argument("--out", default="./report", help="Directory for Markdown/HTML and PNG outputs.")
-    p_audit.set_defaults(handler=lambda _a: _cmd_unimplemented("Week 2", "audit"))
+    p_audit = sub.add_parser("audit", help="Run P0 deterministic spatial audits on an .eprj3 project.")
+    p_audit.add_argument("project", help="Path to an .eprj3 folder, .eprj3 file, or .epcb2 file.")
+    p_audit.add_argument("--all", action="store_true", help="Run all P0 spatial primitives (default).")
+    p_audit.add_argument(
+        "--only",
+        default=None,
+        help="Comma-separated subset of checks: summary,silkscreen,return_path,decoupling.",
+    )
+    p_audit.add_argument(
+        "--silk-layer",
+        choices=["both", "top", "bottom"],
+        default="both",
+        help="Silkscreen side(s) to audit.",
+    )
+    p_audit.add_argument(
+        "--net-patterns",
+        default=None,
+        help="Comma-separated regex patterns for high-speed return-path audit.",
+    )
+    p_audit.add_argument("--min-split-mm", type=float, default=0.8, help="Min reference split gap to flag (mm).")
+    p_audit.add_argument("--max-loop-mm", type=float, default=8.0, help="Max allowed decoupling loop length (mm).")
+    p_audit.add_argument("--board-index", type=int, default=0, help="Index when project has multiple .epcb2 files.")
+    p_audit.add_argument("--out", default=None, help="Optional directory to save audit_report.json and .md.")
+    p_audit.add_argument("--json", action="store_true", help="Output full structured JSON.")
+    p_audit.set_defaults(handler=_cmd_audit)
 
     p_render = sub.add_parser("render", help="Render a PCB board view or ROI crop to PNG.")
     p_render.add_argument("project", help="Path to an .eprj3 folder, .eprj3 file, or .epcb2 file.")

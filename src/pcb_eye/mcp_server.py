@@ -5,7 +5,13 @@ from __future__ import annotations
 import sys
 from typing import Any
 
-from pcb_eye.parser import inspect_project
+from pcb_eye.analyzers import (
+    audit_silkscreen,
+    check_decoupling_loops,
+    check_return_path,
+    inspect_board_summary,
+    load_board_model,
+)
 
 
 def _not_implemented_payload(tool_name: str, milestone: str) -> dict[str, Any]:
@@ -39,29 +45,37 @@ def create_server() -> Any:
     mcp = server_cls("pcb-eye")
 
     @mcp.tool()
-    def pcb_load_summary(project_path: str, probe: bool = False) -> dict[str, Any]:
-        """Load an `.eprj3` project or `.epcb2` file and return board metadata and primitive counts."""
-        return inspect_project(project_path, probe=probe)
+    def pcb_load_summary(project_path: str, board_index: int = 0) -> dict[str, Any]:
+        """Load an `.eprj3` project or `.epcb2` file and return board dimensions, stackup, pour coverage, and JLCPCB process risks."""
+        model = load_board_model(project_path, board_index=board_index)
+        return inspect_board_summary(model).to_dict()
 
     @mcp.tool()
-    def pcb_audit_silkscreen(project_path: str, layer: str = "both") -> dict[str, Any]:
-        """Detect silkscreen collisions with pads, solder mask openings, board edge, and other text."""
-        _ = (project_path, layer)
-        return _not_implemented_payload("pcb_audit_silkscreen", "Week 2")
+    def pcb_audit_silkscreen(
+        project_path: str, layer: str = "both", board_index: int = 0
+    ) -> dict[str, Any]:
+        """Detect silkscreen collisions with solder mask pads, vias, board edges, and overlapping text."""
+        model = load_board_model(project_path, board_index=board_index)
+        return audit_silkscreen(model, layer=layer).to_dict()
 
     @mcp.tool()
     def pcb_audit_return_path(
-        project_path: str, net_patterns: list[str] | None = None
+        project_path: str,
+        net_patterns: list[str] | None = None,
+        min_split_mm: float = 0.8,
+        board_index: int = 0,
     ) -> dict[str, Any]:
-        """Detect high-speed/differential/clock traces crossing reference plane splits."""
-        _ = (project_path, net_patterns)
-        return _not_implemented_payload("pcb_audit_return_path", "Week 2")
+        """Detect high-speed/differential/clock traces crossing reference plane voids or plane splits."""
+        model = load_board_model(project_path, board_index=board_index)
+        return check_return_path(model, net_patterns=net_patterns, min_split_mm=min_split_mm).to_dict()
 
     @mcp.tool()
-    def pcb_audit_decoupling(project_path: str, max_loop_mm: float = 8.0) -> dict[str, Any]:
+    def pcb_audit_decoupling(
+        project_path: str, max_loop_mm: float = 8.0, board_index: int = 0
+    ) -> dict[str, Any]:
         """Measure true routed copper+via decoupling loop lengths from capacitors to IC power pins."""
-        _ = (project_path, max_loop_mm)
-        return _not_implemented_payload("pcb_audit_decoupling", "Week 2")
+        model = load_board_model(project_path, board_index=board_index)
+        return check_decoupling_loops(model, max_loop_mm=max_loop_mm).to_dict()
 
     @mcp.tool()
     def pcb_audit_board_edge_and_congestion(
