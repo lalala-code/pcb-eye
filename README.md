@@ -81,10 +81,12 @@ pcb-eye inspect <project.eprj3|board.epcb2> --json    # 解析 .eprj3 / .epcb2 �
 pcb-eye validate <board.epcb2> --doc PCB --json       # 调用官方 validate-source.js 做整文件结构/引用/Schema 校验
 pcb-eye audit <project.eprj3> --all --out ./report/ --render-top 3  # 全量 P0 空间体检 + 自动渲染 Top 缺陷 Set-of-Mark 特写
 pcb-eye render <project.eprj3> --preset return_path_audit --finding RET-001 --out crop.png  # 渲染整板视图或 4 套 VLM 诊断特写（带 mm 网格与 #1 锚点）
-pcb-eye fix-silkscreen <project.eprj3> --dry-run      # [Week 4] 预览丝印重排前后对比
-pcb-eye fix-silkscreen <project.eprj3> --apply        # [Week 4] 安全写回 + 官方校验 + 自动快照
-pcb-eye rollback <project.eprj3>                      # [Week 4] 回滚到修改前快照
-pcb-eye mcp                                           # 启动 stdio MCP Server
+pcb-eye fix-silkscreen <project.eprj3> --dry-run --diff-out diff.png  # 预览丝印重排前后拼接对比图 + 差分官方校验
+pcb-eye fix-silkscreen <project.eprj3> --apply                        # 安全写回 + 自动快照备份 + 官方校验护栏
+pcb-eye rollback <project.eprj3>                                      # 一键回滚到上次修改前快照（SHA-256 校验）
+pcb-eye query <project.eprj3> --x 50 --y -35 --radius 8               # R-Tree 局部近邻空间感知
+pcb-eye free-space <project.eprj3> --width 4 --height 3 --layer top   # 最大空白矩形（MER）空位搜索
+pcb-eye mcp                                                           # 启动 stdio MCP Server（全部 8/8 工具已就绪）
 ```
 
 #### MCP Tools（8 个原子接口）
@@ -146,8 +148,8 @@ uv run pytest
 | AC-02 | `.eprj3` / `.epcb2` 解析与几何还原 | 正确回放 `ticket` 日志流，完成局部封装到全局坐标变换（含旋转/底层镜像），渲染对比与嘉立创EDA界面一致 | Week 1 | ✅ 已完成（Shapely IR + `STRtree` + 3 份真实板渲染实证） |
 | AC-03 | P0 空间原语（总览/丝印/跨分割/去耦回路） | 4 项 P0 确定性分析均输出结构化 JSON，支持 300+ 器件大板秒级执行 | Week 2 | ✅ 已完成（4 大原语 + CLI `audit` + 4 个 MCP 工具已上线，295 器件 4 层板全量审计 ~2.7s） |
 | AC-04 | VLM 视觉提示渲染器 + MCP 联调 | 支持 4 套预设视图与 Set-of-Mark 坐标网格标注；通过 FastMCP 接入主流 AI 客户端实测看图审板 | Week 3 | ✅ 已完成（4 套 VLM 诊断视图 + `#1/#2` 编号网格 + 前后拼接器 + MCP `ImageContent` 实测通过） |
-| AC-05 | 丝印自动避让写回 + 安全护栏闭环 | 支持 `--dry-run` 拼接对比图、`--apply` 自动快照、官方 `validate-source.js` 校验、`rollback` 一键回滚及嘉立创EDA打开过 DRC | Week 4 | ⬜ 待开发 |
-| AC-06 | P1 空间原语（近邻/空位/拥塞/板边） | 输出拥塞热力图、板边高危器件清单及可用空位推荐坐标 | Week 4 | ⬜ 待开发 |
+| AC-05 | 丝印自动避让写回 + 安全护栏闭环 | 支持 `--dry-run` 拼接对比图、`--apply` 自动快照、官方 `validate-source.js` 校验、`rollback` 一键回滚及嘉立创EDA打开过 DRC | Week 4 | ✅ 已完成（真实 4 层板 16 处冲突一键修复 + 官方差分校验 `delta=0` + SHA-256 回滚） |
+| AC-06 | P1 空间原语（近邻/空位/拥塞/板边） | 输出拥塞热力图、板边高危器件清单及可用空位推荐坐标 | Week 4 | ✅ 已完成（`query` / `free-space` / `edge_congestion` + 8/8 MCP 工具全部上线） |
 | AC-07 | Benchmark 量化评测（≥3 真实工程） | 在 ≥3 个真实 `.eprj3` 工程及 15~20 个缺陷用例上完成「裸 VLM 全图」vs「接入 `pcb-eye`」对比报告 | Week 5 | ⬜ 待开发 |
 | AC-08 | 交付文档与实机演示视频 | 补齐完整复现指南、失败处理记录、目标验收结果与 3 分钟真机实操演示视频 | Week 6 | ⬜ 待开发 |
 

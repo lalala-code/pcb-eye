@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from pcb_eye.analyzers.decoupling import check_decoupling_loops
+from pcb_eye.analyzers.edge_congestion import analyze_board_edge_and_congestion
 from pcb_eye.analyzers.models import AnalyzerResult
 from pcb_eye.analyzers.return_path import check_return_path
 from pcb_eye.analyzers.silkscreen import audit_silkscreen
@@ -15,6 +16,7 @@ from pcb_eye.geometry import BoardModel, build_board_model
 from pcb_eye.parser import discover_project, parse_epcb2
 
 ALL_P0_CHECKS: tuple[str, ...] = ("summary", "silkscreen", "return_path", "decoupling")
+ALL_CHECKS: tuple[str, ...] = (*ALL_P0_CHECKS, "edge_congestion")
 
 
 def load_board_model(project_path: str | Path, *, board_index: int = 0) -> BoardModel:
@@ -33,13 +35,14 @@ def load_board_model(project_path: str | Path, *, board_index: int = 0) -> Board
 def run_p0_audit(
     model: BoardModel,
     *,
-    checks: tuple[str, ...] = ALL_P0_CHECKS,
+    checks: tuple[str, ...] = ALL_CHECKS,
     silkscreen_layer: str = "both",
     net_patterns: list[str] | None = None,
     min_split_mm: float = 0.8,
     max_loop_mm: float = 8.0,
+    edge_clearance_mm: float = 1.0,
 ) -> dict[str, Any]:
-    """Run selected P0 deterministic spatial analyzers and aggregate counts."""
+    """Run selected deterministic spatial analyzers and aggregate counts."""
     results: dict[str, AnalyzerResult] = {}
     for name in checks:
         if name == "summary":
@@ -52,8 +55,12 @@ def run_p0_audit(
             )
         elif name == "decoupling":
             results["decoupling"] = check_decoupling_loops(model, max_loop_mm=max_loop_mm)
+        elif name == "edge_congestion":
+            results["edge_congestion"] = analyze_board_edge_and_congestion(
+                model, edge_clearance_mm=edge_clearance_mm
+            )
         else:
-            raise ValueError(f"Unknown analyzer '{name}'. Expected one of {ALL_P0_CHECKS}.")
+            raise ValueError(f"Unknown analyzer '{name}'. Expected one of {ALL_CHECKS}.")
 
     totals = {"error": 0, "warning": 0, "info": 0}
     total_findings = 0
@@ -122,6 +129,7 @@ def format_audit_markdown(report: dict[str, Any]) -> str:
         ("silkscreen", "Silkscreen Collision Audit"),
         ("return_path", "High-Speed Return Path Audit"),
         ("decoupling", "Decoupling Capacitor Loop Audit"),
+        ("edge_congestion", "Board Edge Clearance & Routing Congestion"),
     ]:
         if key not in results:
             continue

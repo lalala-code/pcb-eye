@@ -8,8 +8,16 @@ import sys
 from collections.abc import Sequence
 
 from pcb_eye import __version__
-from pcb_eye.analyzers import ALL_P0_CHECKS, load_board_model, run_p0_audit, write_audit_outputs
+from pcb_eye.analyzers import (
+    ALL_CHECKS,
+    find_free_space,
+    load_board_model,
+    query_spatial_context,
+    run_p0_audit,
+    write_audit_outputs,
+)
 from pcb_eye.bridge import format_doctor_text, run_doctor, validate_source_file
+from pcb_eye.fixers import fix_silkscreen, rollback_latest_snapshot
 from pcb_eye.geometry import build_board_model
 from pcb_eye.parser import discover_project, inspect_project, parse_epcb2
 from pcb_eye.renderer import (
@@ -191,7 +199,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         checks = (
             tuple(c.strip() for c in args.only.split(",") if c.strip())
             if args.only
-            else ALL_P0_CHECKS
+            else ALL_CHECKS
         )
         net_patterns = (
             [p.strip() for p in args.net_patterns.split(",") if p.strip()]
@@ -256,15 +264,118 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_unimplemented(milestone: str, feature: str) -> int:
-    payload = {
-        "status": "not_implemented",
-        "feature": feature,
-        "planned_milestone": milestone,
-        "hint": "See docs/architecture.md for the 6-week milestone roadmap.",
-    }
-    print(json.dumps(payload, ensure_ascii=False, indent=2), file=sys.stderr)
-    return 2
+def _cmd_fix_silkscreen(args: argparse.Namespace) -> int:
+    mode = "apply" if args.apply else "dry_run"
+    try:
+        res = fix_silkscreen(
+            args.project,
+            mode=mode,
+            layer=args.layer,
+            board_index=args.board_index,
+            include_large_labels=args.include_large,
+            diff_image_out=args.diff_out,
+            validator_path=args.validator,
+        )
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        val = res["validation"]
+        val_txt = "PASSED" if val.get("passed") else "FAILED"
+        print(
+            f"fix-silkscreen [{res['status']}] {res['pcb_file']}\n"
+            f"  conflicts: {res['conflicts_before']} -> {res['conflicts_after']} "
+            f"(resolved={res['conflicts_resolved']}, moved={res['moved_count']}, skipped_large={res['skipped_large_count']})\n"
+            f"  validator: {val_txt} (before_err={val.get('before_errors')}, after_err={val.get('after_errors')}, delta={val.get('new_error_delta')})\n"
+            f"  confirm_token: {res['confirm_token']}"
+        )
+        if res.get("backup_snapshot"):
+            print(f"  backup: {res['backup_snapshot']}")
+        if res.get("diff_image"):
+            print(f"  diff_image: {res['diff_image']}")
+        for m in res["moves"][:10]:
+            print(
+                f"    - {m['text']:<8} ({m['source_type']}) "
+                f"({m['from_mm']['x']},{m['from_mm']['y']}) -> ({m['to_mm']['x']},{m['to_mm']['y']}) mm "
+                f"(Δ={m['displacement_mm']}mm)"
+            )
+    return 0 if res["validation"].get("passed", True) else 1
+
+
+def _cmd_rollback(args: argparse.Namespace) -> int:
+    try:
+        res = rollback_latest_snapshot(args.project)
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"rollback [OK] restored {res['restored_file']}\n"
+            f"  from snapshot: {res['snapshot_dir']}\n"
+            f"  sha256: {res['sha256']}"
+        )
+    return 0
+
+
+def _cmd_query(args: argparse.Namespace) -> int:
+    try:
+        model = load_board_model(args.project, board_index=args.board_index)
+        res = query_spatial_context(
+            model,
+            center_x_mm=args.x,
+            center_y_mm=args.y,
+            radius_mm=args.radius,
+            layer=args.layer,
+        )
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"query @ ({args.x}, {args.y}) mm r={args.radius}mm [{args.layer}]: "
+            f"components={res['component_count']} nets={res['net_count']} "
+            f"vias={res['via_count']} free_ratio={res['free_area_ratio']}"
+        )
+    return 0
+
+
+def _cmd_free_space(args: argparse.Namespace) -> int:
+    try:
+        model = load_board_model(args.project, board_index=args.board_index)
+        center = (args.near_x, args.near_y) if (args.near_x is not None and args.near_y is not None) else None
+        res = find_free_space(
+            model,
+            width_mm=args.width,
+            height_mm=args.height,
+            layer=args.layer,
+            search_center_mm=center,
+            search_radius_mm=args.radius,
+            clearance_mm=args.clearance,
+            max_results=args.top,
+        )
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"free-space {args.width}x{args.height}mm [{args.layer}]: found {res['found_count']} candidate(s)"
+        )
+        for i, c in enumerate(res["candidates"], start=1):
+            print(
+                f"  #{i} center=({c['center_mm']['x']},{c['center_mm']['y']})mm "
+                f"avail={c['available_size_mm']['width']}x{c['available_size_mm']['height']}mm "
+                f"rot={c['recommended_rotation_deg']}deg"
+            )
+    return 0
 
 
 def _cmd_mcp(_args: argparse.Namespace) -> int:
@@ -368,16 +479,47 @@ def build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--json", action="store_true", help="Output render metadata as JSON.")
     p_render.set_defaults(handler=_cmd_render)
 
-    p_fix = sub.add_parser("fix-silkscreen", help="[Week 4] Auto-reposition colliding silkscreen labels.")
-    p_fix.add_argument("project", help="Path to an .eprj3 project.")
+    p_fix = sub.add_parser("fix-silkscreen", help="Auto-reposition colliding silkscreen labels with dry-run & validation.")
+    p_fix.add_argument("project", help="Path to an .eprj3 folder, .eprj3 file, or .epcb2 file.")
     mode_group = p_fix.add_mutually_exclusive_group(required=True)
     mode_group.add_argument("--dry-run", action="store_true", help="Preview before/after comparison without writing.")
-    mode_group.add_argument("--apply", action="store_true", help="Write back with backup snapshot and validation.")
-    p_fix.set_defaults(handler=lambda _a: _cmd_unimplemented("Week 4", "fix-silkscreen"))
+    mode_group.add_argument("--apply", action="store_true", help="Write back with backup snapshot and differential validation.")
+    p_fix.add_argument("--layer", choices=["both", "top", "bottom"], default="both")
+    p_fix.add_argument("--diff-out", default=None, help="Optional PNG path to save BEFORE vs AFTER comparison image.")
+    p_fix.add_argument("--include-large", action="store_true", help="Also move decorative STRING labels wider than 12mm.")
+    p_fix.add_argument("--validator", default=None, help="Explicit path to EasyEDA validate-source.js.")
+    p_fix.add_argument("--board-index", type=int, default=0)
+    p_fix.add_argument("--json", action="store_true", help="Output structured JSON.")
+    p_fix.set_defaults(handler=_cmd_fix_silkscreen)
 
-    p_rollback = sub.add_parser("rollback", help="[Week 4] Restore the latest backup snapshot for a project.")
-    p_rollback.add_argument("project", help="Path to an .eprj3 project.")
-    p_rollback.set_defaults(handler=lambda _a: _cmd_unimplemented("Week 4", "rollback"))
+    p_rollback = sub.add_parser("rollback", help="Restore the latest backup snapshot for a project.")
+    p_rollback.add_argument("project", help="Path to an .eprj3 folder, .eprj3 file, or .epcb2 file.")
+    p_rollback.add_argument("--json", action="store_true", help="Output structured JSON.")
+    p_rollback.set_defaults(handler=_cmd_rollback)
+
+    p_query = sub.add_parser("query", help="Query nearby components, nets, and vias around a coordinate (mm).")
+    p_query.add_argument("project", help="Path to an .eprj3 project or .epcb2 file.")
+    p_query.add_argument("--x", type=float, required=True, help="Center X coordinate (mm).")
+    p_query.add_argument("--y", type=float, required=True, help="Center Y coordinate (mm).")
+    p_query.add_argument("--radius", type=float, default=5.0, help="Search radius (mm).")
+    p_query.add_argument("--layer", choices=["both", "top", "bottom"], default="both")
+    p_query.add_argument("--board-index", type=int, default=0)
+    p_query.add_argument("--json", action="store_true")
+    p_query.set_defaults(handler=_cmd_query)
+
+    p_free = sub.add_parser("free-space", help="Find collision-free component placement boxes (Maximal Empty Rectangles).")
+    p_free.add_argument("project", help="Path to an .eprj3 project or .epcb2 file.")
+    p_free.add_argument("--width", type=float, required=True, help="Required footprint width (mm).")
+    p_free.add_argument("--height", type=float, required=True, help="Required footprint height (mm).")
+    p_free.add_argument("--layer", choices=["top", "bottom"], default="top")
+    p_free.add_argument("--near-x", type=float, default=None, help="Optional preferred X coordinate (mm).")
+    p_free.add_argument("--near-y", type=float, default=None, help="Optional preferred Y coordinate (mm).")
+    p_free.add_argument("--radius", type=float, default=None, help="Optional search radius around near point (mm).")
+    p_free.add_argument("--clearance", type=float, default=0.4, help="Clearance margin (mm).")
+    p_free.add_argument("--top", type=int, default=5, help="Max candidate regions to return.")
+    p_free.add_argument("--board-index", type=int, default=0)
+    p_free.add_argument("--json", action="store_true")
+    p_free.set_defaults(handler=_cmd_free_space)
 
     p_mcp = sub.add_parser("mcp", help="Run the pcb-eye FastMCP server over stdio.")
     p_mcp.set_defaults(handler=_cmd_mcp)

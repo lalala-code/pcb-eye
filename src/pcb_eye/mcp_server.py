@@ -5,24 +5,22 @@ from __future__ import annotations
 import base64
 import json
 import sys
+import tempfile
+from pathlib import Path
 from typing import Any
 
 from pcb_eye.analyzers import (
+    analyze_board_edge_and_congestion,
     audit_silkscreen,
     check_decoupling_loops,
     check_return_path,
+    find_free_space,
     inspect_board_summary,
     load_board_model,
+    query_spatial_context,
 )
+from pcb_eye.fixers import fix_silkscreen
 from pcb_eye.renderer import DIAGNOSTIC_PRESETS, render_board_image, render_diagnostic_view
-
-
-def _not_implemented_payload(tool_name: str, milestone: str) -> dict[str, Any]:
-    return {
-        "status": "not_implemented",
-        "tool": tool_name,
-        "planned_milestone": milestone,
-    }
 
 
 def _load_server_class() -> type[Any]:
@@ -93,11 +91,16 @@ def create_server() -> Any:
 
     @mcp.tool()
     def pcb_audit_board_edge_and_congestion(
-        project_path: str, edge_clearance_mm: float = 1.0
+        project_path: str,
+        edge_clearance_mm: float = 1.0,
+        cell_mm: float = 2.5,
+        board_index: int = 0,
     ) -> dict[str, Any]:
-        """Locate fragile components near board edges/V-Cut and compute routing congestion hotspots."""
-        _ = (project_path, edge_clearance_mm)
-        return _not_implemented_payload("pcb_audit_board_edge_and_congestion", "Week 4")
+        """Locate fragile components near board/V-Cut edges and compute routing congestion hotspots."""
+        model = load_board_model(project_path, board_index=board_index)
+        return analyze_board_edge_and_congestion(
+            model, edge_clearance_mm=edge_clearance_mm, cell_mm=cell_mm
+        ).to_dict()
 
     @mcp.tool()
     def pcb_query_spatial_context(
@@ -105,11 +108,32 @@ def create_server() -> Any:
         center_x_mm: float,
         center_y_mm: float,
         radius_mm: float = 5.0,
-        find_free_space_mm: tuple[float, float] | None = None,
+        layer: str = "both",
+        find_free_space_mm: list[float] | None = None,
+        board_index: int = 0,
     ) -> dict[str, Any]:
-        """Query nearby components/nets via R-Tree and optionally locate collision-free placement boxes."""
-        _ = (project_path, center_x_mm, center_y_mm, radius_mm, find_free_space_mm)
-        return _not_implemented_payload("pcb_query_spatial_context", "Week 4")
+        """Query nearby components/nets/vias via R-Tree and optionally find collision-free placement boxes [width_mm, height_mm]."""
+        model = load_board_model(project_path, board_index=board_index)
+        ctx = query_spatial_context(
+            model,
+            center_x_mm=center_x_mm,
+            center_y_mm=center_y_mm,
+            radius_mm=radius_mm,
+            layer=layer,
+        )
+        if find_free_space_mm is not None:
+            if len(find_free_space_mm) != 2:
+                raise ValueError("find_free_space_mm must be [width_mm, height_mm]")
+            fs_layer = "bottom" if layer.lower() == "bottom" else "top"
+            ctx["free_space"] = find_free_space(
+                model,
+                width_mm=float(find_free_space_mm[0]),
+                height_mm=float(find_free_space_mm[1]),
+                layer=fs_layer,
+                search_center_mm=(center_x_mm, center_y_mm),
+                search_radius_mm=radius_mm,
+            )
+        return ctx
 
     @mcp.tool()
     def pcb_render_diagnostic_view(
@@ -175,10 +199,38 @@ def create_server() -> Any:
         project_path: str,
         mode: str = "dry_run",
         confirm_token: str | None = None,
-    ) -> dict[str, Any]:
-        """Auto-reposition colliding silkscreen labels with dry-run preview, backup snapshot, and validation."""
-        _ = (project_path, mode, confirm_token)
-        return _not_implemented_payload("pcb_fix_silkscreen", "Week 4")
+        layer: str = "both",
+        include_preview_image: bool = True,
+        board_index: int = 0,
+    ) -> list[Any] | dict[str, Any]:
+        """Auto-reposition colliding silkscreen labels with dry-run diff preview, backup snapshot, and official differential validation."""
+        if mode == "apply" and not confirm_token:
+            raise ValueError(
+                "Safety guardrail: mode='apply' via MCP requires `confirm_token` obtained from a prior mode='dry_run' call."
+            )
+
+        if include_preview_image:
+            with tempfile.TemporaryDirectory(prefix="pcb_eye_fix_") as tmp:
+                diff_png = Path(tmp) / "silk_diff.png"
+                res = fix_silkscreen(
+                    project_path,
+                    mode=mode,
+                    confirm_token=confirm_token,
+                    layer=layer,
+                    board_index=board_index,
+                    diff_image_out=diff_png,
+                )
+                png_bytes = diff_png.read_bytes()
+                res["diff_image"] = None  # returned inline via ImageContent
+            return _make_image_and_text_content(res, png_bytes)
+
+        return fix_silkscreen(
+            project_path,
+            mode=mode,
+            confirm_token=confirm_token,
+            layer=layer,
+            board_index=board_index,
+        )
 
     return mcp
 

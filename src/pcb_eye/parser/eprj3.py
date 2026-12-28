@@ -22,6 +22,20 @@ _TYPE_ALIASES: dict[str, str] = {
 }
 
 _HEADER_ONLY_TYPES: frozenset[str] = frozenset({"DOCHEAD", "DELETE_DOC", "EDIT_HEAD"})
+_IGNORED_DIR_NAMES: frozenset[str] = frozenset(
+    {".pcb-eye-backup", ".git", "__pycache__", "node_modules", ".venv"}
+)
+
+
+def _iter_project_files(root: Path, pattern: str) -> list[Path]:
+    """Recursively find project files while skipping backup and VCS directories."""
+    results: list[Path] = []
+    for candidate in sorted(root.rglob(pattern)):
+        rel_parent_parts = candidate.relative_to(root).parts[:-1]
+        if any(part in _IGNORED_DIR_NAMES or part.startswith(".pcb-eye-") for part in rel_parent_parts):
+            continue
+        results.append(candidate)
+    return results
 
 
 def discover_project(target: str | Path) -> ProjectLayout:
@@ -39,9 +53,9 @@ def discover_project(target: str | Path) -> ProjectLayout:
             return ProjectLayout(
                 root=root,
                 project_file=path,
-                pcb_files=sorted(root.rglob("*.epcb2")),
-                sch_files=sorted(root.rglob("*.esch2")),
-                panel_files=sorted(root.rglob("*.epan2")),
+                pcb_files=_iter_project_files(root, "*.epcb2"),
+                sch_files=_iter_project_files(root, "*.esch2"),
+                panel_files=_iter_project_files(root, "*.epan2"),
             )
         raise ValueError(
             f"Unsupported file type '{path.suffix}'. Expected an .eprj3 directory, .eprj3 file, or .epcb2 file."
@@ -51,9 +65,9 @@ def discover_project(target: str | Path) -> ProjectLayout:
     return ProjectLayout(
         root=path,
         project_file=project_files[0] if project_files else None,
-        pcb_files=sorted(path.rglob("*.epcb2")),
-        sch_files=sorted(path.rglob("*.esch2")),
-        panel_files=sorted(path.rglob("*.epan2")),
+        pcb_files=_iter_project_files(path, "*.epcb2"),
+        sch_files=_iter_project_files(path, "*.esch2"),
+        panel_files=_iter_project_files(path, "*.epan2"),
     )
 
 
