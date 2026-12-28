@@ -105,7 +105,7 @@ def format_audit_markdown(report: dict[str, Any]) -> str:
                 "## 1. Board Summary",
                 "",
                 (
-                    f"- **Dimensions**: `{dims['width']} × {dims['height']} mm` (`{dims['area_cm2']} cm²`, "
+                    f"- **Dimensions**: `{dims['width']} x {dims['height']} mm` (`{dims['area_cm2']} cm^2`, "
                     f"JLC 10×10cm: `{'YES' if s['within_jlc_10x10cm'] else 'NO'}`)"
                 ),
                 f"- **Stackup ({s['copper_layer_count']}L)**: `{', '.join(s['stackup'])}`",

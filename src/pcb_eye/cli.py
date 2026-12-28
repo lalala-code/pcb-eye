@@ -214,8 +214,14 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             net_patterns=net_patterns,
             min_split_mm=args.min_split_mm,
             max_loop_mm=args.max_loop_mm,
+            edge_clearance_mm=args.edge_clearance_mm,
         )
         written = write_audit_outputs(report, args.out) if args.out else None
+        if args.render_top > 0 and not args.out:
+            print(
+                "warning: --render-top ignored because --out <dir> was not specified.",
+                file=sys.stderr,
+            )
         if args.out and args.render_top > 0:
             crop_dir = f"{args.out}/crops"
             crop_files: list[str] = []
@@ -223,9 +229,15 @@ def _cmd_audit(args: argparse.Namespace) -> int:
                 "silkscreen": "silkscreen_audit",
                 "return_path": "return_path_audit",
                 "decoupling": "power_loop_audit",
+                "edge_congestion": "congestion_map",
             }
             for check_key, preset_name in preset_map.items():
                 if check_key not in report["results"]:
+                    continue
+                if preset_name == "congestion_map":
+                    if report["results"][check_key]["findings"]:
+                        diag = render_diagnostic_view(model, preset=preset_name, size_px=1024)
+                        crop_files.append(str(diag.save(f"{crop_dir}/CONGESTION_MAP.png")))
                     continue
                 for f in report["results"][check_key]["findings"][: args.render_top]:
                     fid = f["finding_id"]
@@ -270,6 +282,7 @@ def _cmd_fix_silkscreen(args: argparse.Namespace) -> int:
         res = fix_silkscreen(
             args.project,
             mode=mode,
+            confirm_token=args.confirm_token,
             layer=args.layer,
             board_index=args.board_index,
             include_large_labels=args.include_large,
@@ -300,7 +313,7 @@ def _cmd_fix_silkscreen(args: argparse.Namespace) -> int:
             print(
                 f"    - {m['text']:<8} ({m['source_type']}) "
                 f"({m['from_mm']['x']},{m['from_mm']['y']}) -> ({m['to_mm']['x']},{m['to_mm']['y']}) mm "
-                f"(Δ={m['displacement_mm']}mm)"
+                f"(delta={m['displacement_mm']}mm)"
             )
     return 0 if res["validation"].get("passed", True) else 1
 
@@ -420,13 +433,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_validate.add_argument("--json", action="store_true", help="Output full validator JSON.")
     p_validate.set_defaults(handler=_cmd_validate)
 
-    p_audit = sub.add_parser("audit", help="Run P0 deterministic spatial audits on an .eprj3 project.")
+    p_audit = sub.add_parser("audit", help="Run P0+P1 deterministic spatial audits on an .eprj3 project.")
     p_audit.add_argument("project", help="Path to an .eprj3 folder, .eprj3 file, or .epcb2 file.")
-    p_audit.add_argument("--all", action="store_true", help="Run all P0 spatial primitives (default).")
+    p_audit.add_argument("--all", action="store_true", help="Run all P0+P1 spatial primitives (default).")
     p_audit.add_argument(
         "--only",
         default=None,
-        help="Comma-separated subset of checks: summary,silkscreen,return_path,decoupling.",
+        help="Comma-separated subset of checks: summary,silkscreen,return_path,decoupling,edge_congestion.",
     )
     p_audit.add_argument(
         "--silk-layer",
@@ -441,6 +454,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_audit.add_argument("--min-split-mm", type=float, default=0.8, help="Min reference split gap to flag (mm).")
     p_audit.add_argument("--max-loop-mm", type=float, default=8.0, help="Max allowed decoupling loop length (mm).")
+    p_audit.add_argument(
+        "--edge-clearance-mm", type=float, default=1.0, help="Min board-edge clearance for fragile parts (mm)."
+    )
     p_audit.add_argument("--board-index", type=int, default=0, help="Index when project has multiple .epcb2 files.")
     p_audit.add_argument("--out", default=None, help="Optional directory to save audit_report.json and .md.")
     p_audit.add_argument(
@@ -485,6 +501,11 @@ def build_parser() -> argparse.ArgumentParser:
     mode_group.add_argument("--dry-run", action="store_true", help="Preview before/after comparison without writing.")
     mode_group.add_argument("--apply", action="store_true", help="Write back with backup snapshot and differential validation.")
     p_fix.add_argument("--layer", choices=["both", "top", "bottom"], default="both")
+    p_fix.add_argument(
+        "--confirm-token",
+        default=None,
+        help="Optional 12-char token from --dry-run to guard --apply against stale plans.",
+    )
     p_fix.add_argument("--diff-out", default=None, help="Optional PNG path to save BEFORE vs AFTER comparison image.")
     p_fix.add_argument("--include-large", action="store_true", help="Also move decorative STRING labels wider than 12mm.")
     p_fix.add_argument("--validator", default=None, help="Explicit path to EasyEDA validate-source.js.")
@@ -527,7 +548,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_safe_stdio() -> None:
+    """Prevent UnicodeEncodeError on non-UTF8 terminals (e.g., Windows GBK/cp936)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _configure_safe_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.handler(args))

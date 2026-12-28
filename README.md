@@ -118,7 +118,7 @@ uv run pcb-eye doctor
 ### 3. 一键跑通全量测试、Benchmark 与 3 分钟演示闭环
 
 ```bash
-# 运行全部 28 项单元与真实板集成测试 + Ruff 代码检查
+# 运行全部 31 项单元与真实板集成测试 + Ruff 代码检查
 uv run ruff check .
 uv run pytest -v
 
@@ -205,6 +205,8 @@ claude mcp add pcb-eye -- uv --directory /绝对路径/到/jlcaitool run pcb-eye
 | **写回后二次扫描误读备份文件** | `.pcb-eye-backup/` 位于工程目录内且字母序先于 `pcb/` | `discover_project()` 已显式忽略 `.pcb-eye-backup/`、`.git/` 等目录并增加回归单测 | `uv run pcb-eye inspect <project_dir>` 核对解析到的 `pcb_files` |
 | **缺失 Node.js / 官方校验器 / `lceda-pro`** | 离线环境或未安装桌面客户端 | `pcb-eye doctor` 明确分级报告缺失项；解析、全部 6 大空间分析与渲染完全不依赖 Node 或桌面客户端，可独立运行 | `uv run pcb-eye doctor --json` |
 | **空板 / 夹杂坏行 / 缺失板框** | 手动编辑中断或异常导出的 `.epcb2` | 解析器逐行容错捕获至 `malformed_lines`；几何、分析、5 套渲染与 Dry-Run 均支持无板框/空图元优雅降级（0 崩溃，见 [test_benchmark_and_edge_cases.py](tests/test_benchmark_and_edge_cases.py)） | `uv run pcb-eye inspect <board.epcb2> --json` 查看 `malformed_lines` |
+| **Windows 默认 GBK 终端编码** | Windows `cmd.exe` / PowerShell 未切 UTF-8 时，旧版 `mm²` 等字符或特殊符号可能触发 `UnicodeEncodeError` | CLI 入口启用 `_configure_safe_stdio()`（`errors="replace"`）并统一使用跨编码安全的 `mm^2` / `cm^2` 输出，已在 `PYTHONIOENCODING=gbk` 下通过回归单测 | `uv run pytest tests/test_benchmark_and_edge_cases.py -k gbk` |
+| **未拉取真实样本直接跑评测** | 刚克隆仓库未执行 `fetch_samples.py` 时运行 `benchmarks/run_benchmark.py` | 自动优雅跳过真实板基线、完整执行合成缺陷与 500 器件压测并生成报告，同时提示一键拉取命令 | `uv run python benchmarks/fetch_samples.py` |
 | **真实 `.epcb2` 格式实测避坑** | ① `POURED` 坐标采用 **10-mil** 缩放且含已删 `POUR` 残留；② 底层元件镜像为**先翻转局部 Y 再 CCW 旋转 `+angle`** | 已在 3 份真实板上用走线端点 **0.00 mil** 误差验证并固化在 `spatial_ir.py` / `transforms.py` 单元测试中 | `uv run pytest tests/test_geometry_and_renderer.py -v` |
 
 ---
@@ -220,7 +222,7 @@ claude mcp add pcb-eye -- uv --directory /绝对路径/到/jlcaitool run pcb-eye
 | **AC-05** | 丝印自动避让写回 + 安全护栏闭环 | `--dry-run` 对比图、`--apply` 快照备份、官方 `validate-source.js` 差分校验、`rollback` 回滚 | ✅ **已完成**（真实 4 层板 `16 -> 0` 冲突 + `delta=0` + SHA-256 精确回滚） |
 | **AC-06** | P1 空间原语（近邻/空位/拥塞/板边） | 输出拥塞热力图、板边高危器件清单及可用空位推荐坐标 | ✅ **已完成**（`query` / `free-space` / `edge_congestion` + **8/8 MCP 工具全部就绪**） |
 | **AC-07** | Benchmark 量化评测（≥3 真实工程） | ≥3 个真实 `.eprj3` 工程 + 15~20 个缺陷用例完成对比报告 | ✅ **已完成**（3 真实板 + 20 用例 **100% Recall / 0% FPR / 0.000mm 误差**，见 [benchmark_report.md](benchmarks/results/benchmark_report.md)） |
-| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + [3 分钟演示脚本](docs/demo-script.md) + [一键演示脚本](scripts/run_demo.ps1) + 28/28 单测通过） |
+| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + [3 分钟演示脚本](docs/demo-script.md) + [一键演示脚本](scripts/run_demo.ps1) + 31/31 单测通过） |
 
 ---
 
@@ -253,5 +255,5 @@ jlcaitool/
 │   ├── fetch_samples.py                   # 一键稀疏拉取 3 份官方真实 .eprj3 工程
 │   ├── run_benchmark.py                   # 3 真实板 + 20 用例 + 500 器件压测自动化评测脚本
 │   └── results/                           # 自动生成的量化对比报告 (MD + JSON)
-└── tests/                                 # 28 项单元与真实板集成回归测试
+└── tests/                                 # 31 项单元与真实板集成回归测试
 ```

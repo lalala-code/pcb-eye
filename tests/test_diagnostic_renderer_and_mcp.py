@@ -80,7 +80,7 @@ def test_cli_diagnostic_render_and_audit_render_top(
     assert code2 == 0
     audit_payload = json.loads(capsys.readouterr().out)
     crops = audit_payload["written_files"]["diagnostic_crops"]
-    assert len(crops) == 3  # 1 silkscreen + 1 return_path + 1 decoupling
+    assert len(crops) == 4  # 1 silkscreen + 1 return_path + 1 decoupling + 1 congestion_map
     for cpath in crops:
         assert Path(cpath).is_file()
 

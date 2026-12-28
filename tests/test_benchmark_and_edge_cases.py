@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from pcb_eye.analyzers import (
     find_free_space,
     query_spatial_context,
     run_p0_audit,
 )
-from pcb_eye.fixers import fix_silkscreen
+from pcb_eye.fixers import fix_silkscreen, validate_patch_differential
 from pcb_eye.geometry import build_board_model
 from pcb_eye.parser import parse_epcb2, parse_epcb2_text
 from pcb_eye.renderer import render_board_image, render_diagnostic_view
@@ -104,3 +109,47 @@ def test_benchmark_20_cases_all_pass() -> None:
     assert len(outcomes) >= 10
     failed = [c.case_id for c in outcomes if not c.passed]
     assert not failed, f"Failed benchmark cases: {failed}"
+
+
+def test_cli_audit_gbk_console_encoding_no_crash(tmp_path: Path) -> None:
+    """Regression: CLI audit with mm^2 + CJK silkscreen must never crash on Windows GBK consoles."""
+    epcb2 = tmp_path / "gbk_test.epcb2"
+    epcb2.write_text(
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"GBKTest","uuid":"g1"}|\n'
+        '{"type":"BOARD","ticket":2,"id":"BOARD"}||{"path":[["R",0,600,800,600,0,0]]}|\n'
+        '{"type":"PAD","ticket":3,"id":"p1"}||{"layerId":1,"netName":"GND","centerX":200,"centerY":300,"defaultPad":{"padType":"RECT","width":40,"height":40,"radius":0}}|\n'
+        '{"type":"STRING","ticket":4,"id":"s1"}||{"layerId":3,"text":"中文测试丝印","x":200,"y":300,"fontSize":45,"strokeWidth":6,"origin":"CENTER_MIDDLE","angle":0}\n',
+        encoding="utf-8",
+    )
+    env = {**os.environ, "PYTHONIOENCODING": "gbk", "PYTHONUTF8": "0"}
+    proc = subprocess.run(
+        [sys.executable, "-m", "pcb_eye", "audit", str(epcb2), "--all"],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("gbk", errors="replace")
+
+
+def test_benchmark_clean_room_without_fetched_samples(tmp_path: Path) -> None:
+    """Regression: run_benchmark.py must work cleanly even before fetch_samples.py is executed."""
+    bench = _load_benchmark_module()
+    orig_dir = bench.SAMPLES_DIR
+    try:
+        bench.SAMPLES_DIR = tmp_path / "missing_samples"
+        out_dir = tmp_path / "out"
+        rc = bench.main(["--out", str(out_dir)])
+        assert rc == 0
+        assert (out_dir / "benchmark_report.md").is_file()
+        assert (out_dir / "benchmark_report.json").is_file()
+    finally:
+        bench.SAMPLES_DIR = orig_dir
+
+
+def test_differential_validator_graceful_when_node_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: missing Node.js binary must gracefully skip external validation rather than crashing."""
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    sample = '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"NoNode","uuid":"n1"}\n'
+    res = validate_patch_differential(sample, sample, [])
+    assert res["validator_available"] is False
+    assert res["passed"] is True

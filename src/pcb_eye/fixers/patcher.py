@@ -143,6 +143,13 @@ def validate_patch_differential(
             "passed": True,
             "note": "Official validate-source.js not installed; skipped external schema check.",
         }
+    if shutil.which("node") is None:
+        return {
+            "validator_available": False,
+            "validator_path": str(script),
+            "passed": True,
+            "note": "Node.js (`node`) not found in PATH; skipped external schema check.",
+        }
 
     before = validate_source_text(original_text, doc_type="PCB", validator_path=script)
     after = validate_source_text(patched_text, doc_type="PCB", validator_path=script)
@@ -216,7 +223,13 @@ def rollback_latest_snapshot(project_path: str | Path) -> dict[str, Any]:
     original_path = Path(manifest["original_path"])
     backup_path = Path(manifest["backup_path"])
     if not backup_path.is_file():
-        raise FileNotFoundError(f"Backup file missing: {backup_path}")
+        local_backup = latest_manifest_path.parent / backup_path.name
+        if local_backup.is_file():
+            backup_path = local_backup
+        else:
+            raise FileNotFoundError(f"Backup file missing: {backup_path}")
+    if not original_path.parent.is_dir() and layout.pcb_files:
+        original_path = layout.pcb_files[0]
 
     shutil.copy2(backup_path, original_path)
     restored_sha = sha256_file(original_path)

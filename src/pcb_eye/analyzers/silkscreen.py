@@ -94,7 +94,7 @@ def audit_silkscreen(
                 layer=sl_name,
                 summary=(
                     f"Silkscreen '{st.text}' overlaps {len(overlapping_pads)} solder mask pad(s) "
-                    f"(worst: {pad_label}, total overlap {total_pad_overlap_mm2:.3f} mm²)."
+                    f"(worst: {pad_label}, total overlap {total_pad_overlap_mm2:.3f} mm^2)."
                 ),
                 location_mm={"x": round(mil_to_mm(c.x), 3), "y": round(mil_to_mm(c.y), 3)},
                 roi_mm=make_roi_mm_from_bounds_mil(st.geom.bounds, pad_mm=3.5, min_span_mm=8.0),
@@ -144,7 +144,7 @@ def audit_silkscreen(
                 layer=sl_name,
                 summary=(
                     f"Silkscreen '{st.text}' crosses {len(hit_vias)} via hole(s) "
-                    f"(overlap {total_via_overlap_mm2:.3f} mm²)."
+                    f"(overlap {total_via_overlap_mm2:.3f} mm^2)."
                 ),
                 location_mm={"x": round(mil_to_mm(c.x), 3), "y": round(mil_to_mm(c.y), 3)},
                 roi_mm=make_roi_mm_from_bounds_mil(st.geom.bounds, pad_mm=3.5, min_span_mm=8.0),
@@ -182,7 +182,7 @@ def audit_silkscreen(
                     layer=sl_name,
                     summary=(
                         f"Silkscreen '{st.text}' {'extends past' if extends_outside_board else 'is within ' + f'{edge_margin_mm}mm of'} "
-                        f"board outline ({out_area_mm2:.3f} mm² clipped)."
+                        f"board outline ({out_area_mm2:.3f} mm^2 clipped)."
                     ),
                     location_mm={"x": round(mil_to_mm(c.x), 3), "y": round(mil_to_mm(c.y), 3)},
                     roi_mm=make_roi_mm_from_bounds_mil(st.geom.bounds, pad_mm=4.0, min_span_mm=10.0),
@@ -237,7 +237,7 @@ def audit_silkscreen(
                 layer=layer_name(st.layer_id),
                 summary=(
                     f"Silkscreen '{st.text}' overlaps '{other.text}' "
-                    f"({area_mm2:.3f} mm², {ratio * 100:.0f}% of smaller label)."
+                    f"({area_mm2:.3f} mm^2, {ratio * 100:.0f}% of smaller label)."
                 ),
                 location_mm={"x": round(mil_to_mm(ic.x), 3), "y": round(mil_to_mm(ic.y), 3)},
                 roi_mm=make_roi_mm_from_bounds_mil(union_bounds, pad_mm=3.5, min_span_mm=8.0),

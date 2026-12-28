@@ -1435,6 +1435,29 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
     s = payload["summary"]
     obs = s["naive_vlm_observability"]
     wb = s["writeback_guardrail"]
+
+    raw_tok_txt = (
+        f"直喂 `.epcb2` 约 **{obs['pcb_eye_4l_raw_tokens_est']:,} tokens**（超出主流上下文上限）"
+        if obs["pcb_eye_4l_raw_tokens_est"] is not None
+        else "未拉取真实 4 层板（请先运行 `uv run python benchmarks/fetch_samples.py`）"
+    )
+    compact_tok_txt = (
+        f"结构化摘要 + 1 张 1024px 诊断图 ≈ **{obs['pcb_eye_4l_compact_tokens_est']:,} tokens**"
+        if obs["pcb_eye_4l_compact_tokens_est"] is not None
+        else "N/A"
+    )
+    tok_gain_txt = (
+        f"**文本 Token 压缩 {obs['pcb_eye_4l_token_reduction_pct']}%**（约 100× 级降本）"
+        if obs["pcb_eye_4l_token_reduction_pct"] is not None
+        else "拉取真实样本后自动计算"
+    )
+    c03_fix = wb["case_03_conflicts_before_after"]
+    fix_txt = (
+        f"**`{c03_fix[0]} -> {c03_fix[1]}` 冲突**（100% 消除）"
+        if c03_fix is not None
+        else "未拉取真实 4 层板（请运行 `fetch_samples.py`）"
+    )
+
     lines: list[str] = [
         "# `pcb-eye` 量化基准评测报告（AC-07）",
         "",
@@ -1444,19 +1467,28 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
         "",
         "| 核心指标 | 裸文本 / 裸 VLM 全板直看（物理/上下文瓶颈） | 接入 `pcb-eye` 引擎（确定性实测） | 对比与工程价值 |",
         "| :--- | :---: | :---: | :--- |",
-        f"| 20 用例缺陷检出率（Recall） | 不可靠（{obs['inner_or_bottom_occluded_in_top_view']}/{obs['evaluated_defect_cases']} 内层/底层缺陷在顶视图 **100% 物理遮挡**；{obs['sub_vit_patch_or_occluded_count']}/{obs['evaluated_defect_cases']} 缺陷 <14px ViT Patch 或被遮挡） | **{s['recall_pct']:.1f}%**（TP={s['confusion_matrix']['tp']} / FN={s['confusion_matrix']['fn']}） | 直接基于 `.epcb2` 矢量图元做 Shapely 布尔 + NetworkX 拓扑测量，彻底消除遮挡与像素盲区 |",
+        f"| {s['total_cases']} 用例缺陷检出率（Recall） | 不可靠（{obs['inner_or_bottom_occluded_in_top_view']}/{obs['evaluated_defect_cases']} 内层/底层缺陷在顶视图 **100% 物理遮挡**；{obs['sub_vit_patch_or_occluded_count']}/{obs['evaluated_defect_cases']} 缺陷 <14px ViT Patch 或被遮挡） | **{s['recall_pct']:.1f}%**（TP={s['confusion_matrix']['tp']} / FN={s['confusion_matrix']['fn']}） | 直接基于 `.epcb2` 矢量图元做 Shapely 布尔 + NetworkX 拓扑测量，彻底消除遮挡与像素盲区 |",
         f"| 误报率（FPR，5 项阴性对照） | 高（视觉误判“假近真远”电容与电源网） | **{s['false_positive_rate_pct']:.1f}%**（FP={s['confusion_matrix']['fp']} / TN={s['confusion_matrix']['tn']}） | 严格区分 `USB_DP` 与 `USB_VBUS`、真近 vs 假近回路、安全板边余量 |",
         f"| 空间坐标定位精度（mm） | 仅能粗估区域，无精确坐标 | **均值 {s['localization_error_mm']['mean']:.3f} mm**（最大 {s['localization_error_mm']['max']:.3f} mm） | 直接返回精确 `(x, y) mm` 与 ROI 框，精确到丝印/焊盘/过孔级 |",
         f"| 局部特征有效光学分辨率 | 4 层板全图约 `13.7 px/mm` | ROI 诊断特写平均提升 **{obs['avg_roi_optical_magnification_x']}×** | 自动裁切缺陷 ROI + 叠加 `mm` 网格与 `#1/#2` Set-of-Mark 锚点 |",
-        f"| 4 层板输入 Token 消耗 | 直喂 `.epcb2` 约 **{obs['pcb_eye_4l_raw_tokens_est']:,} tokens**（超出主流上下文上限） | 结构化摘要 + 1 张 1024px 诊断图 ≈ **{obs['pcb_eye_4l_compact_tokens_est']:,} tokens** | **文本 Token 压缩 {obs['pcb_eye_4l_token_reduction_pct']}%**（约 100× 级降本） |",
-        f"| 丝印冲突自动避让（真实 4 层板） | N/A（仅能给文字建议，无法写回） | **`{wb['case_03_conflicts_before_after'][0]} -> {wb['case_03_conflicts_before_after'][1]}` 冲突**（100% 消除） | 启发式极坐标 + 旋转重排 + Before/After 拼接对比图 |",
+        f"| 4 层板输入 Token 消耗 | {raw_tok_txt} | {compact_tok_txt} | {tok_gain_txt} |",
+        f"| 丝印冲突自动避让（真实 4 层板） | N/A（仅能给文字建议，无法写回） | {fix_txt} | 启发式极坐标 + 旋转重排 + Before/After 拼接对比图 |",
         "| 写回差分校验 & SHA-256 回滚 | N/A | **100.0% 通过**（官方 `validate-source.js` `delta=0`） | 严格写入 `PCB` 区段末尾 + 自动快照 + 逐字节哈希回滚 |",
         "",
         "## 2. 三份官方真实 `.eprj3` 工程实测基线",
         "",
-        "| 工程名称 | 层数 | 器件/焊盘/走线/过孔 | `.epcb2` 体积 / 行数 | 全量审计耗时 | 峰值内存 | 文本 Token 压缩 | TopSilk 自动修复 | 官方差分校验 & 回滚 |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
+    if payload["real_boards"]:
+        lines.extend(
+            [
+                "| 工程名称 | 层数 | 器件/焊盘/走线/过孔 | `.epcb2` 体积 / 行数 | 全量审计耗时 | 峰值内存 | 文本 Token 压缩 | TopSilk 自动修复 | 官方差分校验 & 回滚 |",
+                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            ]
+        )
+    else:
+        lines.append(
+            "> 未检测到 `benchmarks/samples/`，跳过真实板基线；请运行 `uv run python benchmarks/fetch_samples.py` 后重跑本评测脚本。"
+        )
     for b in payload["real_boards"]:
         fx = b["silkscreen_autofix"]
         lines.append(
