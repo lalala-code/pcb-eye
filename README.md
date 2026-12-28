@@ -81,6 +81,15 @@
 | 写回官方差分校验通过率 | N/A | **100.0%**（3/3 真实板 `delta=0`） | 严格写入 `PCB` 区段末尾 + `validate-source.js` 护栏 |
 | 500 器件 4 层大板压测 | 上下文严重溢出 / 渲染失真 | **1,130.3 ms**，峰值内存 **11.55 MB** | 满足 300+ 器件大板秒级响应与低内存目标 |
 
+### 嘉立创EDA专业版 `4.1.140` 实机官方 DRC 联动验证
+
+在本机已安装的 **嘉立创EDA专业版 `4.1.140`** 上，通过 `pcb-eye drc` 无头调用官方 `eda.pcb_Drc.checkDetailed` 对真实 4 层板（`case-03-rev3-4layer`）做写回前后对比实测：
+
+| 验证维度 | 嘉立创EDA专业版 4.1.140 官方 DRC | `pcb-eye` 引擎 | 工程结论 |
+| :--- | :---: | :---: | :--- |
+| 修复前：丝印压过孔 / 高速跨分割 / 假近去耦 / 拥塞 | **0 条告警**（传统 DRC 仅查电气间距/连通/网表，原板仅 1 条网表未同步告警） | **检出 35 处真实风险**（20 丝印 + 5 跨空洞 + 5 长去耦回路 + 5 拥塞热点，耗时 **2.08s**） | 精准补齐传统 EDA DRC 的空间与 SI 盲区 |
+| 修复后（`fix-silkscreen --apply`）：重新加载与官方 DRC | **无头打开成功**，`Clearance/Physical/Connection` 均为 `0`，总违规 `1 -> 1`（**新增 DRC 违规 = 0**） | TopSilk 冲突 **`16 -> 0`**，官方 `validate-source.js` `delta=0`，SHA-256 回滚 `EXACT` | 写回的 `.epcb2` 完全符合嘉立创客户端解析规范，零电气副作用 |
+
 ### 三份官方真实 `.eprj3` 实测基线
 
 | 工程目录 | 层数 | 器件 / 焊盘 / 走线 / 过孔 | `.epcb2` 体积 / 行数 | 全量审计耗时 | 峰值内存 | TopSilk 自动修复 | 官方差分校验 & 回滚 |
@@ -118,7 +127,7 @@ uv run pcb-eye doctor
 ### 3. 一键跑通全量测试、Benchmark 与 3 分钟演示闭环
 
 ```bash
-# 运行全部 31 项单元与真实板集成测试 + Ruff 代码检查
+# 运行全部 32 项单元与真实板集成测试 + Ruff 代码检查
 uv run ruff check .
 uv run pytest -v
 
@@ -140,6 +149,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run_demo.ps1
 | `pcb-eye doctor [--json]` | 环境与官方工具链自检 | 输出 Python、依赖库、Node、`validate-source.js`、`lceda-pro` 就绪状态 |
 | `pcb-eye inspect <path> [--probe] [--json]` | 解析 `.eprj3` 目录或 `.epcb2` 多段日志流 | 输出文档段数、图元统计、层栈、畸形行计数与坐标探针 |
 | `pcb-eye validate <board.epcb2> --doc PCB [--json]` | 调用官方 `validate-source.js` 做 Schema/引用校验 | 输出官方错误计数与明细 JSON |
+| `pcb-eye drc <project.eprj3> [--json]` | 无头调用本机嘉立创EDA专业版 CLI (`lceda-pro`) 执行官方 DRC | 自动打开工程 → 激活 PCB → `eda.pcb_Drc.checkDetailed` → 自动销毁无头会话 |
 | `pcb-eye audit <path> --all --out <dir> [--render-top N]` | 运行全部 P0+P1 空间体检并渲染 Top-N 特写 | 生成 `audit_report.json`、`audit_report.md` 及带 `#1/#2` 的诊断 PNG |
 | `pcb-eye render <path> --preset <preset> [--finding ID] --out <png>` | 渲染整板视图（4 套）或 VLM 诊断特写（4 套） | 预设：`overview/top/bottom/inner` 与 `silkscreen_audit/return_path_audit/power_loop_audit/congestion_map` |
 | `pcb-eye query <path> --x <mm> --y <mm> --radius <mm>` | R-Tree 局部近邻空间感知 | 返回半径内器件、网络、过孔、丝印及空余面积比例 |
@@ -219,10 +229,10 @@ claude mcp add pcb-eye -- uv --directory /绝对路径/到/jlcaitool run pcb-eye
 | **AC-02** | `.eprj3` / `.epcb2` 解析与几何还原 | 正确回放多段 `ticket` 日志流，完成顶/底层坐标变换（旋转/镜像），渲染与 EDA 界面一致 | ✅ **已完成**（Shapely IR + `STRtree` + 底层 26/26 焊盘 `0.00 mil` 实证 + 3 块真实板渲染校准） |
 | **AC-03** | P0 空间原语（总览/丝印/跨分割/去耦） | 4 项 P0 确定性分析均输出结构化 JSON，支持 300+ 器件大板秒级执行 | ✅ **已完成**（295 器件 4 层板全量审计 **2.08 s**，500 器件 4 层压测 **1.13 s**） |
 | **AC-04** | VLM 视觉提示渲染器 + MCP 联调 | 支持 4 套预设视图与 Set-of-Mark 坐标网格标注；通过 FastMCP 返回多模态 `ImageContent` | ✅ **已完成**（4 套诊断预设 + `#1/#2` 锚点 + 中文字体回退 + MCP 多模态实测通过） |
-| **AC-05** | 丝印自动避让写回 + 安全护栏闭环 | `--dry-run` 对比图、`--apply` 快照备份、官方 `validate-source.js` 差分校验、`rollback` 回滚 | ✅ **已完成**（真实 4 层板 `16 -> 0` 冲突 + `delta=0` + SHA-256 精确回滚） |
+| **AC-05** | 丝印自动避让写回 + 安全护栏闭环 | `--dry-run` 对比图、`--apply` 快照备份、官方 `validate-source.js` 差分校验、`rollback` 回滚与客户端 DRC 复验 | ✅ **已完成**（真实 4 层板 `16 -> 0` 冲突 + `delta=0` + **JLCEDA Pro 4.1.140 实机无头 DRC 0 新增违规** + SHA-256 精确回滚） |
 | **AC-06** | P1 空间原语（近邻/空位/拥塞/板边） | 输出拥塞热力图、板边高危器件清单及可用空位推荐坐标 | ✅ **已完成**（`query` / `free-space` / `edge_congestion` + **8/8 MCP 工具全部就绪**） |
 | **AC-07** | Benchmark 量化评测（≥3 真实工程） | ≥3 个真实 `.eprj3` 工程 + 15~20 个缺陷用例完成对比报告 | ✅ **已完成**（3 真实板 + 20 用例 **100% Recall / 0% FPR / 0.000mm 误差**，见 [benchmark_report.md](benchmarks/results/benchmark_report.md)） |
-| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + [3 分钟演示脚本](docs/demo-script.md) + [一键演示脚本](scripts/run_demo.ps1) + 31/31 单测通过） |
+| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + [3 分钟演示脚本](docs/demo-script.md) + [一键演示脚本](scripts/run_demo.ps1) + 32/32 单测通过） |
 
 ---
 
@@ -243,17 +253,17 @@ jlcaitool/
 │   └── pcb-visual-review/
 │       └── SKILL.md                       # 配套 AI Agent 闭环审板 Skill
 ├── src/pcb_eye/
-│   ├── cli.py                             # 11 个子命令 CLI 入口
+│   ├── cli.py                             # 12 个子命令 CLI 入口（含 headless `drc`）
 │   ├── mcp_server.py                      # 8 原子工具 FastMCP stdio Server（含 ImageContent）
 │   ├── parser/                            # 多段 DOCHEAD 日志流回放 + 官方层号映射
 │   ├── geometry/                          # Shapely Spatial IR + STRtree + 顶/底层变换
 │   ├── analyzers/                         # 6 大确定性空间原语 + 报告生成器
 │   ├── renderer/                          # 整板渲染 + 4 套 VLM Set-of-Mark 诊断视图 + 中文字体回退
 │   ├── fixers/                            # 丝印避让求解器 + 安全写回 / 快照回滚 / 差分校验
-│   └── bridge/                            # doctor 环境自检 + validate-source.js / lceda-pro 桥接
+│   └── bridge/                            # doctor 环境自检 + validate-source.js / lceda-pro 无头 DRC 桥接
 ├── benchmarks/
 │   ├── fetch_samples.py                   # 一键稀疏拉取 3 份官方真实 .eprj3 工程
 │   ├── run_benchmark.py                   # 3 真实板 + 20 用例 + 500 器件压测自动化评测脚本
 │   └── results/                           # 自动生成的量化对比报告 (MD + JSON)
-└── tests/                                 # 31 项单元与真实板集成回归测试
+└── tests/                                 # 32 项单元与真实板集成回归测试
 ```

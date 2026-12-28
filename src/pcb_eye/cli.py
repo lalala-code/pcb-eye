@@ -16,7 +16,7 @@ from pcb_eye.analyzers import (
     run_p0_audit,
     write_audit_outputs,
 )
-from pcb_eye.bridge import format_doctor_text, run_doctor, validate_source_file
+from pcb_eye.bridge import format_doctor_text, run_doctor, run_lceda_drc, validate_source_file
 from pcb_eye.fixers import fix_silkscreen, rollback_latest_snapshot
 from pcb_eye.geometry import build_board_model
 from pcb_eye.parser import discover_project, inspect_project, parse_epcb2
@@ -391,6 +391,35 @@ def _cmd_free_space(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_drc(args: argparse.Namespace) -> int:
+    try:
+        res = run_lceda_drc(
+            args.project,
+            board_index=args.board_index,
+            mode=args.mode,
+            lceda_path=args.lceda_path,
+            timeout_s=args.timeout,
+        )
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"lceda-pro drc [{res['state']}] {res['pcb_name']} ({res['project_file']})\n"
+            f"  violations={res['total_violations']} failed_items={res['failed_items']} "
+            f"duration_ms={res['duration_ms']}"
+        )
+        for g in res.get("groups", []):
+            if g.get("count", 0) > 0:
+                print(f"    - {g['name']}: {g['count']}")
+        for v in res.get("violations", [])[:10]:
+            print(f"    * [{v.get('errorType')}] {v.get('ruleName')}: {v.get('explanation')}")
+    return 0 if res.get("total_violations", 0) == 0 and res.get("failed_items", 0) == 0 else 1
+
+
 def _cmd_mcp(_args: argparse.Namespace) -> int:
     from pcb_eye.mcp_server import run_stdio
 
@@ -541,6 +570,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_free.add_argument("--board-index", type=int, default=0)
     p_free.add_argument("--json", action="store_true")
     p_free.set_defaults(handler=_cmd_free_space)
+
+    p_drc = sub.add_parser(
+        "drc",
+        help="Run official headless JLCEDA Pro desktop DRC (`eda.pcb_Drc.checkDetailed`) on an .eprj3 project.",
+    )
+    p_drc.add_argument("project", help="Path to an .eprj3 project folder or .eprj3 manifest file.")
+    p_drc.add_argument("--board-index", type=int, default=0, help="PCB index inside project.")
+    p_drc.add_argument(
+        "--mode",
+        choices=["half_offline", "offline", "online"],
+        default="half_offline",
+        help="JLCEDA Pro headless session mode.",
+    )
+    p_drc.add_argument("--lceda-path", default=None, help="Explicit path to lceda-pro executable.")
+    p_drc.add_argument("--timeout", type=float, default=90.0, help="Timeout in seconds.")
+    p_drc.add_argument("--json", action="store_true", help="Output raw DRC JSON.")
+    p_drc.set_defaults(handler=_cmd_drc)
 
     p_mcp = sub.add_parser("mcp", help="Run the pcb-eye FastMCP server over stdio.")
     p_mcp.set_defaults(handler=_cmd_mcp)

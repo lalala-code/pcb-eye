@@ -153,3 +153,47 @@ def test_differential_validator_graceful_when_node_missing(monkeypatch: pytest.M
     res = validate_patch_differential(sample, sample, [])
     assert res["validator_available"] is False
     assert res["passed"] is True
+
+
+def test_lceda_pro_drc_bridge_mocked_closed_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unit test for JLCEDA Pro headless DRC bridge ensuring session open -> invoke -> close lifecycle."""
+    from pcb_eye.bridge import lceda_cli
+
+    proj_dir = tmp_path / "demo_proj"
+    proj_dir.mkdir()
+    eprj3 = proj_dir / "demo.eprj3"
+    eprj3.write_text("{}", encoding="utf-8")
+    fake_exe = tmp_path / "lceda-pro.exe"
+    fake_exe.write_text("", encoding="utf-8")
+
+    calls: list[list[str]] = []
+
+    def fake_run_json(_exe: Path, args: list[str], *, timeout: float = 90.0) -> dict:
+        calls.append(args)
+        if args[0] == "open":
+            return {"ok": True, "value": {"sessionId": "sess-123", "mode": "HALF_OFFLINE"}}
+        if args[0] == "invoke":
+            return {
+                "ok": True,
+                "durationMs": 1200,
+                "value": {
+                    "pcbName": "PCB1",
+                    "pcbUuid": "u1",
+                    "state": "passed",
+                    "totalCount": 0,
+                    "failedItems": 0,
+                    "groups": [{"name": "Clearance Error", "count": 0}],
+                    "violations": [],
+                },
+            }
+        if args[0] == "session" and args[1] == "close":
+            return {"ok": True}
+        raise AssertionError(f"Unexpected lceda-pro args: {args}")
+
+    monkeypatch.setattr(lceda_cli, "_run_lceda_json", fake_run_json)
+    res = lceda_cli.run_lceda_drc(proj_dir, lceda_path=fake_exe)
+    assert res["ok"] is True
+    assert res["total_violations"] == 0
+    assert res["pcb_name"] == "PCB1"
+    assert [c[0] for c in calls] == ["open", "invoke", "session"]
+    assert "--destroy" in calls[-1]

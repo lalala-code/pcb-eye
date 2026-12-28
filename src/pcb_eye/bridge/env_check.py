@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import importlib.metadata
 import importlib.util
-import json
 import platform
 import shutil
 import subprocess
 import sys
 from typing import Any
 
+from pcb_eye.bridge.lceda_cli import probe_lceda_pro
 from pcb_eye.bridge.validator import find_validator_script
 
 PYTHON_DEPENDENCIES: dict[str, dict[str, str]] = {
@@ -83,45 +83,7 @@ def _find_validator(explicit_path: str | None = None) -> dict[str, Any]:
 
 
 def _probe_lceda_cli() -> dict[str, Any]:
-    binary = shutil.which("lceda-pro") or shutil.which("easyeda-pro")
-    if not binary:
-        return {
-            "available": False,
-            "path": None,
-            "connected": False,
-            "hint": "Install JLCEDA Pro desktop client (>= V4.1.70) and ensure `lceda-pro` is in PATH.",
-        }
-    try:
-        proc = subprocess.run(
-            [binary, "doctor"],
-            capture_output=True,
-            text=True,
-            timeout=5.0,
-            check=False,
-        )
-        raw = (proc.stdout or proc.stderr or "").strip()
-        connected = False
-        parsed: Any = None
-        if raw:
-            try:
-                parsed = json.loads(raw)
-                connected = bool(isinstance(parsed, dict) and parsed.get("connected"))
-            except json.JSONDecodeError:
-                parsed = raw[:200]
-        return {
-            "available": True,
-            "path": binary,
-            "exit_code": proc.returncode,
-            "connected": connected,
-            "doctor_output": parsed,
-        }
-    except (OSError, subprocess.SubprocessError) as exc:
-        return {
-            "available": True,
-            "path": binary,
-            "connected": False,
-            "error": str(exc),
-        }
+    return probe_lceda_pro()
 
 
 def run_doctor(validator_path: str | None = None) -> dict[str, Any]:
