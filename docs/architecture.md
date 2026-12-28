@@ -34,16 +34,19 @@
 
 #### 1.2 核心处理步骤与已核实的关键图元语义
 1. **多段日志流状态机回放**：按 `DOCHEAD` 切分文档段（分离 `PCB` 与内嵌 `FOOTPRINT` / `FONT`），按官方 `(ticket, client)` 规则去重与处理空载荷删除，完整支持 `ELayerCode` 官方层号映射（`1=Top`, `2=Bottom`, `3=TopSilk`, `4=BottomSilk`, `11=Outline`, `12=Multi`, `15..46=Inner1..32` 等）。
-2. **几何标准化（转为 Shapely 对象）**：
-   - `BOARD`（单例 `id="BOARD"`）：通过 `TPcbComplexPolygon`（扁平指令流 `L` / `ARC` / `CARC` / `["R",...]` / `["CIRCLE",...]`）给出板框外轮廓。
+2. **几何标准化（转为 Shapely 对象）**（坐标与镜像规则已在 3 份真实 `.epcb2` 上按走线端点 `0.00 mil` 误差实测验证）：
+   - **坐标系与板框**：PCB 坐标系 **+Y 向上**；矩形路径 `["R", x, y, w, h, rot, cornerRadius]` 中 `(x, y)` 为**左上角**，因此 Y 范围为 `[y - h, y]`。实测真实板框除 `BOARD` 单例外，更常见于 `layerId=11`（`Outline`）上的 `POLY`（`polyType` 可为 `"BOARD_OUTLINE"` 或 `"NORMAL"`）。
    - `LINE` / `ARC` / `POLY` → `LineString.buffer(width / 2)`（自动过滤端点距离 `< 0.1 mil` 或 `width <= 0` 的退化线段，以及 `angle` 接近 `0/±360` 的退化 `ARC`）。
    - `PAD`（`ELLIPSE`/`RECT`/`OVAL`/`POLYGON` + `hole`）& `VIA` → 精确 `Polygon`；元件引脚网络映射由键式 id `["PAD_NET", componentId, padNum, padLocalId]` 的 `PAD_NET` 关联。
-   - `COMPONENT` 局部 → 全局坐标变换：根据 `COMPONENT` 的 `(x, y, angle, layerId)` 及关联 `ATTR(key="Footprint")` 的封装文档 `uuid`，将封装子图元映射到板级坐标（底层元件自动翻转层号与镜像坐标）。
+   - **`COMPONENT` 局部 → 全局坐标变换（已 26/26 底层焊盘 `0.00 mil` 实证）**：
+     - 顶层元件（`layerId == 1`）：`(lx, ly)` 逆时针旋转 `+angle` 后平移 `+(cx, cy)`。
+     - 底层元件（`layerId == 2`）：先翻转局部 Y（`ly → -ly`），再逆时针旋转 `+angle` 后平移 `+(cx, cy)`，并翻转焊盘/丝印层号（`Top ↔ Bottom`, `TopSilk ↔ BottomSilk`）。
    - **铜皮真实几何（已核实重大利好）**：
      - `POUR` 存覆铜边框与属性（`layerId`/`netName`/`order`），而 **`POURED`**（键式 id `["POURED", pour_id]`）**已直接缓存嘉立创EDA计算好的真实铜皮多边形与热焊盘/焊盘避让挖空洞**（`pourFill[].fill=true` 为带洞铜皮多边形，`fill=false` 为热焊盘/网格描边）！
-     - 内电层由 **`LAYER_FILL`**（键式 id `["LAYER_FILL", layerId]`）提供真实内电层填充多边形。
-     - 仅当某 `POUR` 缺失对应 `POURED` 缓存时，才回退到几何布尔扣减近似铜皮。
+     - 实测存在已删 `POUR` 遗留的历史悬空 `POURED`（如 `rev3-4layer` 中 18 条 `POURED` 仅 4 条对应有效 `POUR`），解析时必须严格按活跃 `POUR.id` 过滤。
+     - 内电层由 **`LAYER_FILL`**（键式 id `["LAYER_FILL", layerId]`）提供真实内电层填充多边形；仅当有效 `POUR` 缺失 `POURED` 时才回退到几何布尔扣减。
    - **丝印文字（已核实）**：包含两类来源——独立文字 `STRING` 与器件挂接属性 **`ATTR`**（如 `key="Designator"`、`valueVisible=true`、`layerId ∈ {3, 4}`，且需同时兼容 `groupID` 与 `groupId` 两种字段拼法），两者均携带完整的 `x/y/fontSize/strokeWidth/origin/angle/mirror/reverse/expansion`。
+   - **安全写回差分校验原则（真实板实测所得）**：存量嘉立创导出文件自身可能带有历史遗留的 Schema 告警（如旧版 `inactiveColor` 或 `ruleState` 类型）；写回校验必须采用**差分对比**（新增结构/引用/几何错误 = `0` + 写入行单条严格 Schema 通过），而非因为原板未改动行的历史告警误拒写回。
 3. **双索引构建**：
    - **空间索引**：按物理层构建 `shapely.STRtree`（R-Tree），将邻域碰撞查询压到毫秒级，支持 500+ 器件大板。
    - **电气拓扑图**：使用 `networkx` 按 `netName` 对同网络相交的 `PAD`、`VIA`、`LINE`、铜皮建图，支持真实电气最短路长度计算。

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pcb_eye.parser.layers import is_silkscreen_layer, layer_name
+from pcb_eye.parser.layers import LayerId, is_copper_layer, is_silkscreen_layer, layer_name
 
 MIL_TO_MM: float = 0.0254
 
@@ -120,12 +120,36 @@ class DocumentSection:
             ):
                 silk_attrs += 1
 
+        has_outline = "BOARD" in self.active_records or any(
+            rec.record_type in {"POLY", "LINE", "ARC"}
+            and isinstance((rec.payload or {}).get("layerId"), int)
+            and (rec.payload or {}).get("layerId") == LayerId.OUTLINE
+            for rec in self.active_records.values()
+        )
+
+        used_copper_layers: list[str] = []
+        for rec in self.get_records("LAYER"):
+            payload = rec.payload or {}
+            if not payload.get("use"):
+                continue
+            keyed = parse_keyed_id(rec.record_id or "")
+            lid = (
+                keyed[1]
+                if keyed and len(keyed) >= 2 and isinstance(keyed[1], int)
+                else payload.get("layerId")
+            )
+            if isinstance(lid, int) and is_copper_layer(lid) and lid != LayerId.MULTI:
+                used_copper_layers.append(f"{lid}:{layer_name(lid)}")
+        used_copper_layers.sort(key=lambda item: int(item.split(":", 1)[0]))
+
         return {
             "doc_type": self.doc_type or "(orphan)",
             "uuid": self.uuid,
             "title": self.meta_title(),
             "deleted": self.deleted,
-            "has_board_outline": "BOARD" in self.active_records,
+            "has_board_outline": has_outline,
+            "copper_layer_count": len(used_copper_layers),
+            "copper_layers": used_copper_layers,
             "active_record_count": len(self.active_records),
             "deleted_record_count": len(self.deleted_ids),
             "max_ticket": self.max_ticket,

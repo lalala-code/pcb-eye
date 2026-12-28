@@ -190,3 +190,27 @@ def test_official_validate_source_js_integration(
     broken_res = validate_source_text(broken, doc_type="PCB")
     assert broken_res["ok"] is False
     assert broken_res["summary"]["error"] >= 1
+
+
+def test_real_benchmark_boards_if_fetched() -> None:
+    samples_root = Path(__file__).resolve().parents[1] / "benchmarks" / "samples"
+    expected = [
+        ("case-01-eprj3-example/pcb/PCB1.epcb2", 2, 12, 2),
+        ("case-02-ra6e2-mcu/pcb/PCB1.epcb2", 2, 35, 6),
+        ("case-03-rev3-4layer/pcb/PCB1.epcb2", 4, 295, 4),
+    ]
+    present = [(samples_root / rel, layers, comps, matched_poured) for rel, layers, comps, matched_poured in expected if (samples_root / rel).is_file()]
+    if not present:
+        pytest.skip("Real benchmark boards not fetched; run `uv run python benchmarks/fetch_samples.py`")
+
+    for pcb_path, exp_layers, exp_comps, exp_matched_poured in present:
+        doc = parse_epcb2(pcb_path)
+        assert len(doc.malformed_lines) == 0, f"Malformed lines in {pcb_path}"
+        overview = doc.summary()["pcb_overview"]
+        assert overview is not None
+        assert overview["has_board_outline"] is True
+        assert overview["copper_layer_count"] == exp_layers
+        assert overview["component_count"] == exp_comps
+        assert overview["poured_matched_count"] == exp_matched_poured
+        assert len(doc.footprint_sections) > 0
+

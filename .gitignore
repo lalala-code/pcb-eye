@@ -43,7 +43,8 @@ out/
 reports/
 *.tmp
 
-# Local / private board exports (keep benchmarks/ fixtures tracked explicitly)
+# Local / downloaded benchmark samples (reproducible via benchmarks/fetch_samples.py)
+benchmarks/samples/
 scratch/
 
 # OS & IDEs
