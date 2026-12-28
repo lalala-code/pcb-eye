@@ -1,6 +1,6 @@
 # pcb-eye (`lceda-spatial-eye`)
 
-`#嘉立创EDA AI生态热身赛` · `工具生态赛道（CLI + MCP）` · `兼容 AI Agent 赛道（Skill）` · `MIT License` · `Python >= 3.10`
+`#嘉立创EDA AI生态热身赛` · `工具生态赛道（CLI + MCP）` · `兼容 AI Agent 赛道（Skill）` · `MITNC-1.1` · `Python >= 3.10`
 
 > 给所有 PCB Agent 装上“眼睛”的**零训练空间感知与视觉审查引擎**（面向嘉立创EDA专业版 `.eprj3` / `.epcb2` 工程，提供 **12 命令 CLI + 8 原子 MCP Server + Agent Skill + 无头 `lceda-pro` 官方 DRC 联动**）
 
@@ -256,7 +256,7 @@ claude mcp add pcb-eye -- uv --directory /绝对路径/到/jlcaitool run pcb-eye
 
 ```text
 jlcaitool/
-├── LICENSE                                # MIT 开源协议
+├── LICENSE                                # MIT + No Capture License (MITNC-1.1)
 ├── .gitattributes                         # 强制 LF 行尾（防 .epcb2 CRLF 损坏）
 ├── pyproject.toml
 ├── README.md                              # 中文终稿说明、验收总表、MCP 配置与失败处理记录
@@ -290,4 +290,4 @@ jlcaitool/
 
 ## 十一、开源协议（License）
 
-本项目采用 [MIT License](LICENSE) 开源，欢迎任意 PCB AI Agent、EDA 工具链或硬件团队免费使用、集成与二次开发。
+本项目采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)（`SPDX-License-Identifier: LicenseRef-MITNC-1.1`，源码可用协议）：对所有非排除方（包括个人开发者、科研团队与正常商业企业）保持 MIT 级免费使用、修改、分发与商用权限，同时保留对不对称封闭抓取型 AI 实体的权利限制。完整条款见 [LICENSE](LICENSE)。
