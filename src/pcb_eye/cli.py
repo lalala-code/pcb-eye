@@ -12,7 +12,12 @@ from pcb_eye.analyzers import ALL_P0_CHECKS, load_board_model, run_p0_audit, wri
 from pcb_eye.bridge import format_doctor_text, run_doctor, validate_source_file
 from pcb_eye.geometry import build_board_model
 from pcb_eye.parser import discover_project, inspect_project, parse_epcb2
-from pcb_eye.renderer import VALID_PRESETS, render_board_to_file
+from pcb_eye.renderer import (
+    ALL_RENDER_PRESETS,
+    DIAGNOSTIC_PRESETS,
+    render_board_to_file,
+    render_diagnostic_view,
+)
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -125,24 +130,42 @@ def _cmd_render(args: argparse.Namespace) -> int:
                 raise ValueError("--roi must have 4 comma-separated numbers: xmin,ymin,xmax,ymax (mm)")
             roi_mm = (parts[0], parts[1], parts[2], parts[3])
 
-        saved = render_board_to_file(
-            model,
-            args.out,
-            preset=args.preset,
-            max_dim_px=args.size,
-            roi_mm=roi_mm,
-            highlight_net=args.net,
-        )
+        if args.preset in DIAGNOSTIC_PRESETS:
+            diag = render_diagnostic_view(
+                model,
+                preset=args.preset,
+                finding_id=args.finding,
+                net_name=args.net,
+                roi_mm=roi_mm,
+                size_px=args.size,
+                layer=args.silk_layer,
+            )
+            saved = diag.save(args.out)
+            payload = {
+                "status": "ok",
+                "output": str(saved),
+                "diagnostic": diag.metadata_dict(),
+                "board": model.summary_mm(),
+            }
+        else:
+            saved = render_board_to_file(
+                model,
+                args.out,
+                preset=args.preset,
+                max_dim_px=args.size,
+                roi_mm=roi_mm,
+                highlight_net=args.net,
+            )
+            payload = {
+                "status": "ok",
+                "output": str(saved),
+                "preset": args.preset,
+                "board": model.summary_mm(),
+            }
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    payload = {
-        "status": "ok",
-        "output": str(saved),
-        "preset": args.preset,
-        "board": model.summary_mm(),
-    }
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
@@ -155,6 +178,11 @@ def _cmd_render(args: argparse.Namespace) -> int:
             f"pours={b['counts']['pours_with_copper']}/{b['counts']['pours']} "
             f"build={b['build_ms']}ms"
         )
+        if "diagnostic" in payload:
+            dm = payload["diagnostic"]
+            print(f"  diagnostic: roi_mm={dm['roi_mm']} markers={dm['marker_count']}")
+            for m in dm["markers"][:6]:
+                print(f"    {m['marker']} {m['finding_id']} [{m['severity']}] {m['code']}")
     return 0
 
 
@@ -180,6 +208,25 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             max_loop_mm=args.max_loop_mm,
         )
         written = write_audit_outputs(report, args.out) if args.out else None
+        if args.out and args.render_top > 0:
+            crop_dir = f"{args.out}/crops"
+            crop_files: list[str] = []
+            preset_map = {
+                "silkscreen": "silkscreen_audit",
+                "return_path": "return_path_audit",
+                "decoupling": "power_loop_audit",
+            }
+            for check_key, preset_name in preset_map.items():
+                if check_key not in report["results"]:
+                    continue
+                for f in report["results"][check_key]["findings"][: args.render_top]:
+                    fid = f["finding_id"]
+                    diag = render_diagnostic_view(
+                        model, preset=preset_name, finding_id=fid, size_px=1024
+                    )
+                    crop_files.append(str(diag.save(f"{crop_dir}/{fid}.png")))
+            if written is not None:
+                written["diagnostic_crops"] = crop_files
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -285,24 +332,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--max-loop-mm", type=float, default=8.0, help="Max allowed decoupling loop length (mm).")
     p_audit.add_argument("--board-index", type=int, default=0, help="Index when project has multiple .epcb2 files.")
     p_audit.add_argument("--out", default=None, help="Optional directory to save audit_report.json and .md.")
+    p_audit.add_argument(
+        "--render-top",
+        type=int,
+        default=0,
+        help="Render top N Set-of-Mark diagnostic PNG crops per category into <out>/crops/.",
+    )
     p_audit.add_argument("--json", action="store_true", help="Output full structured JSON.")
     p_audit.set_defaults(handler=_cmd_audit)
 
-    p_render = sub.add_parser("render", help="Render a PCB board view or ROI crop to PNG.")
+    p_render = sub.add_parser("render", help="Render a PCB board view or VLM Set-of-Mark diagnostic crop to PNG.")
     p_render.add_argument("project", help="Path to an .eprj3 folder, .eprj3 file, or .epcb2 file.")
     p_render.add_argument(
         "--preset",
-        choices=list(VALID_PRESETS),
+        choices=list(ALL_RENDER_PRESETS),
         default="overview",
-        help="Layer rendering preset (overview / top / bottom / inner).",
+        help="Render preset: overview/top/bottom/inner or silkscreen_audit/return_path_audit/power_loop_audit/congestion_map.",
     )
-    p_render.add_argument("--net", default=None, help="Highlight a specific net name.")
+    p_render.add_argument("--finding", default=None, help="Focus diagnostic preset on a specific finding_id (e.g. RET-001).")
+    p_render.add_argument("--net", default=None, help="Highlight or focus on a specific net name.")
+    p_render.add_argument(
+        "--silk-layer",
+        choices=["both", "top", "bottom"],
+        default="both",
+        help="Silkscreen layer filter for silkscreen_audit.",
+    )
     p_render.add_argument(
         "--roi",
         default=None,
         help="Optional crop box in mm: xmin,ymin,xmax,ymax.",
     )
-    p_render.add_argument("--size", type=int, default=1600, help="Max output dimension in pixels.")
+    p_render.add_argument("--size", type=int, default=1024, help="Max output dimension in pixels.")
     p_render.add_argument("--board-index", type=int, default=0, help="Index when project has multiple .epcb2 files.")
     p_render.add_argument("--out", default="board.png", help="Output PNG path.")
     p_render.add_argument("--json", action="store_true", help="Output render metadata as JSON.")

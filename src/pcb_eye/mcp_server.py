@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import sys
 from typing import Any
 
@@ -12,6 +14,7 @@ from pcb_eye.analyzers import (
     inspect_board_summary,
     load_board_model,
 )
+from pcb_eye.renderer import DIAGNOSTIC_PRESETS, render_board_image, render_diagnostic_view
 
 
 def _not_implemented_payload(tool_name: str, milestone: str) -> dict[str, Any]:
@@ -37,6 +40,17 @@ def _load_server_class() -> type[Any]:
             raise RuntimeError(
                 "The `mcp` package is not installed. Run `uv sync` to install MCP server dependencies."
             ) from exc
+
+
+def _make_image_and_text_content(meta: dict[str, Any], png_bytes: bytes) -> list[Any]:
+    """Build MCP `[TextContent, ImageContent]` compatible with both `mcp 2.x` and `mcp 1.x`."""
+    from mcp.types import ImageContent, TextContent
+
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+    mime_key = "mime_type" if "mime_type" in ImageContent.model_fields else "mimeType"
+    img_item = ImageContent(type="image", data=b64, **{mime_key: "image/png"})
+    txt_item = TextContent(type="text", text=json.dumps(meta, ensure_ascii=False, indent=2))
+    return [txt_item, img_item]
 
 
 def create_server() -> Any:
@@ -103,11 +117,58 @@ def create_server() -> Any:
         preset: str = "silkscreen_audit",
         finding_id: str | None = None,
         net_name: str | None = None,
-        roi_mm: tuple[float, float, float, float] | None = None,
-    ) -> dict[str, Any]:
-        """Render a high-contrast Set-of-Mark diagnostic PNG crop with mm coordinate grid for VLM inspection."""
-        _ = (project_path, preset, finding_id, net_name, roi_mm)
-        return _not_implemented_payload("pcb_render_diagnostic_view", "Week 3")
+        roi_mm: list[float] | None = None,
+        size_px: int = 1024,
+        save_path: str | None = None,
+        board_index: int = 0,
+    ) -> list[Any]:
+        """Render a high-contrast Set-of-Mark diagnostic PNG crop (ImageContent) + exact geometric JSON summary."""
+        model = load_board_model(project_path, board_index=board_index)
+        roi_tuple: tuple[float, float, float, float] | None = None
+        if roi_mm is not None:
+            if len(roi_mm) != 4:
+                raise ValueError("roi_mm must be a 4-element list: [xmin, ymin, xmax, ymax]")
+            roi_tuple = (float(roi_mm[0]), float(roi_mm[1]), float(roi_mm[2]), float(roi_mm[3]))
+
+        if preset in DIAGNOSTIC_PRESETS:
+            res = render_diagnostic_view(
+                model,
+                preset=preset,
+                finding_id=finding_id,
+                net_name=net_name,
+                roi_mm=roi_tuple,
+                size_px=size_px,
+            )
+            saved = str(res.save(save_path)) if save_path else None
+            meta = res.metadata_dict()
+            if saved:
+                meta["saved_path"] = saved
+            return _make_image_and_text_content(meta, res.to_png_bytes())
+
+        import io
+
+        img = render_board_image(
+            model,
+            preset=preset,
+            max_dim_px=size_px,
+            roi_mm=roi_tuple,
+            highlight_net=net_name,
+        )
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        if save_path:
+            from pathlib import Path
+
+            target = Path(save_path).expanduser().resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            img.save(target, format="PNG")
+        meta = {
+            "preset": preset,
+            "image_size_px": [img.width, img.height],
+            "board": model.summary_mm(),
+            "saved_path": save_path,
+        }
+        return _make_image_and_text_content(meta, buf.getvalue())
 
     @mcp.tool()
     def pcb_fix_silkscreen(
