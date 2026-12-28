@@ -5,13 +5,13 @@ from __future__ import annotations
 import importlib.metadata
 import importlib.util
 import json
-import os
 import platform
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 from typing import Any
+
+from pcb_eye.bridge.validator import find_validator_script
 
 PYTHON_DEPENDENCIES: dict[str, dict[str, str]] = {
     "shapely": {"distribution": "shapely", "tier": "core", "purpose": "Polygon boolean ops & STRtree spatial index"},
@@ -72,25 +72,9 @@ def _run_version_probe(cmd: list[str], timeout: float = 5.0) -> dict[str, Any]:
 
 
 def _find_validator(explicit_path: str | None = None) -> dict[str, Any]:
-    candidates: list[Path] = []
-    if explicit_path:
-        candidates.append(Path(explicit_path).expanduser())
-    env_val = os.environ.get("EASYEDA_VALIDATOR_PATH")
-    if env_val:
-        candidates.append(Path(env_val).expanduser())
-
-    cwd = Path.cwd()
-    candidates.extend(
-        [
-            cwd / "vendor" / "easyeda-format-skill" / "skill_zh-cn" / "validate-source.js",
-            cwd / "vendor" / "easyeda-format-skill" / "skill_en" / "validate-source.js",
-            cwd / "vendor" / "easyeda-format-skill" / "validate-source.js",
-        ]
-    )
-
-    for candidate in candidates:
-        if candidate.is_file():
-            return {"available": True, "path": str(candidate.resolve())}
+    found = find_validator_script(explicit_path)
+    if found is not None:
+        return {"available": True, "path": str(found)}
     return {
         "available": False,
         "path": None,

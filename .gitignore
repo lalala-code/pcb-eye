@@ -33,8 +33,9 @@ env/
 .coverage
 htmlcov/
 
-# Node (optional validator tooling)
+# Node / vendored upstream format skill
 node_modules/
+vendor/
 
 # pcb-eye runtime artifacts & backups
 .pcb-eye-backup/

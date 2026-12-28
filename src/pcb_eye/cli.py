@@ -8,7 +8,7 @@ import sys
 from collections.abc import Sequence
 
 from pcb_eye import __version__
-from pcb_eye.bridge import format_doctor_text, run_doctor
+from pcb_eye.bridge import format_doctor_text, run_doctor, validate_source_file
 from pcb_eye.parser import inspect_project
 
 
@@ -43,10 +43,19 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         print()
         print(f"Board: {board['path']}")
         print(
-            f"  lines={board['total_lines']} parsed={board['parsed_records']} "
-            f"active={board['active_record_count']} deleted={board['deleted_record_count']} "
-            f"malformed={board['malformed_line_count']} max_ticket={board['max_ticket']}"
+            f"  sections={board['section_count']} lines={board['total_lines']} "
+            f"parsed={board['parsed_records']} active={board['active_record_count']} "
+            f"deleted={board['deleted_record_count']} malformed={board['malformed_line_count']} "
+            f"max_ticket={board['max_ticket']}"
         )
+        overview = board.get("pcb_overview")
+        if overview:
+            print(
+                f"  overview: components={overview['component_count']} "
+                f"pours={overview['pour_count']} (poured={overview['poured_matched_count']}/{overview['poured_count']}) "
+                f"layer_fills={overview['layer_fill_count']} "
+                f"silk_text={overview['silkscreen_string_count']}string+{overview['silkscreen_visible_attr_count']}attr"
+            )
         if board["type_counts"]:
             summary_pairs = ", ".join(f"{k}:{v}" for k, v in board["type_counts"].items())
             print(f"  types: {summary_pairs}")
@@ -55,6 +64,39 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
             print(f"  [PoC] copper/pour types: {list(focus['copper_and_pour_types'].keys())}")
             print(f"  [PoC] silkscreen text types: {list(focus['silkscreen_text_types'].keys())}")
     return 0
+
+
+def _cmd_validate(args: argparse.Namespace) -> int:
+    try:
+        result = validate_source_file(
+            args.file,
+            doc_type=args.doc,
+            lenient=args.lenient,
+            quiet=args.quiet,
+            fail_on_warning=args.fail_on_warning,
+            validator_path=args.validator,
+        )
+    except (FileNotFoundError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        status = "OK" if result["ok"] else "FAILED"
+        summary = result.get("summary", {})
+        print(
+            f"validate [{status}] {args.file} "
+            f"(errors={summary.get('error', 0)}, warnings={summary.get('warning', 0)}, info={summary.get('info', 0)})"
+        )
+        for prob in result.get("problems", [])[:20]:
+            sev = str(prob.get("severity", "info")).upper()
+            code = prob.get("code", "")
+            line = prob.get("fileLine", "?")
+            msg = prob.get("message", "")
+            print(f"  [{sev}] {code} (line {line}): {msg}")
+
+    return 0 if result["ok"] and result["exit_code"] == 0 else 1
 
 
 def _cmd_unimplemented(milestone: str, feature: str) -> int:
@@ -93,9 +135,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_inspect.add_argument(
         "--probe",
         action="store_true",
-        help="Include Week-1 PoC schema probe (POUR/FILL and STRING/TEXT payload keys).",
+        help="Include Week-1 PoC schema probe (POUR/POURED/LAYER_FILL and STRING/ATTR payload keys).",
     )
     p_inspect.set_defaults(handler=_cmd_inspect)
+
+    p_validate = sub.add_parser(
+        "validate",
+        help="Validate an .epcb2/.esch2/.epan2 source file via official EasyEDA validate-source.js.",
+    )
+    p_validate.add_argument("file", help="Path to an EasyEDA record-stream source file (e.g. .epcb2).")
+    p_validate.add_argument("--doc", default=None, help="Expected DOCHEAD docType (e.g. PCB).")
+    p_validate.add_argument("--lenient", action="store_true", help="Downgrade missing required fields to warnings.")
+    p_validate.add_argument("--quiet", action="store_true", help="Hide info-level diagnostics.")
+    p_validate.add_argument("--fail-on-warning", action="store_true", help="Return non-zero on warnings.")
+    p_validate.add_argument("--validator", default=None, help="Explicit path to validate-source.js.")
+    p_validate.add_argument("--json", action="store_true", help="Output full validator JSON.")
+    p_validate.set_defaults(handler=_cmd_validate)
 
     p_audit = sub.add_parser("audit", help="[Week 2] Run deterministic spatial audits on an .eprj3 project.")
     p_audit.add_argument("project", help="Path to an .eprj3 project.")

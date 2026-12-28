@@ -16,35 +16,37 @@
 
 ### 模块 1：`.eprj3` 解析与统一空间中间层（Spatial IR）
 
-#### 1.1 官方数据格式要点
+#### 1.1 官方数据格式要点（已按 `easyeda/easyeda-format-skill` 源码核实）
 - `.eprj3` 是嘉立创EDA专业版 V4 的文件夹化工程格式：
   ```text
   MyProject/
-  ├── MyProject.eprj3            # 工程索引与全局元数据
+  ├── MyProject.eprj3            # 工程索引与全局元数据（单个 JSON 清单，非记录流）
   ├── sch/<schematic>/           # 原理图目录 (*.esch2 / *.ecfg / *.evar)
-  ├── pcb/<pcb title>.epcb2      # PCB 源文件
+  ├── pcb/<pcb title>.epcb2      # PCB 源文件（DOCHEAD 多段记录流）
   └── panel/<panel title>.epan2  # 拼板文件
   ```
-- `.epcb2` 为基于逻辑时钟（`ticket`）的日志型文本格式，标准行格式：
-  ```text
-  {"type":"<TYPE>","ticket":<logical_clock>,"id":"<16_hex_chars>"}||{<payload>}|
-  ```
-- **单位规范**：PCB 坐标与尺寸严格以 **mil** 为单位（`1 mil = 0.0254 mm`）；对外输出与渲染刻度统一换算为 **mm**，同时在内部保留高精度 `mil` 原值以保证写回无精度漂移。
+- `.epcb2` 为基于最终一致性的多段 `DOCHEAD` 日志流：
+  - 首行 `{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","client":"<16hex>","uuid":"<16hex>",...}|`（`DOCHEAD` 无 `id`），后续可内嵌 `FOOTPRINT` / `FONT` / `BLOB` 文档段。
+  - 普通图元行：`{"type":"<TYPE>","ticket":<int>,"id":"<id>"}||{<payload>}|`，行分隔符恒为 **`|\n`（LF，非 CRLF；最后一行末尾无 `|`）**。
+  - **冲突判优规则**：文档内以归一化 `id` 为键（`type` 不参与判优）；`ticket` 大者胜，同 `ticket` 时 `client` 字典序大者胜。
+  - **删除规则**：删除单个原子通过写空载荷 `{"type":"…","id":"…","ticket":N}||` 表达；删除整个文档段使用 `{"type":"DELETE_DOC","ticket":N}||{"isDelete":true}`。
+  - **单位规范**：PCB 坐标与尺寸严格以 **mil** 为单位（`1 mil = 0.0254 mm`）；对外输出与渲染刻度统一换算为 **mm**，写回时保留高精度 `mil` 原值。
 
-#### 1.2 核心处理步骤
-1. **日志流状态机回放**：按 `id` 聚合记录，保留最大 `ticket` 的有效状态，准确识别删除/覆盖事件，还原当前画布快照。
+#### 1.2 核心处理步骤与已核实的关键图元语义
+1. **多段日志流状态机回放**：按 `DOCHEAD` 切分文档段（分离 `PCB` 与内嵌 `FOOTPRINT` / `FONT`），按官方 `(ticket, client)` 规则去重与处理空载荷删除，完整支持 `ELayerCode` 官方层号映射（`1=Top`, `2=Bottom`, `3=TopSilk`, `4=BottomSilk`, `11=Outline`, `12=Multi`, `15..46=Inner1..32` 等）。
 2. **几何标准化（转为 Shapely 对象）**：
-   - `LINE` / `ARC` → `LineString.buffer(width / 2)`（自动过滤端点距离 `< 0.1 mil` 或 `width <= 0` 的退化线段，避免与解码器行为不一致）。
-   - `PAD`（矩形/圆形/椭圆/多边形）与 `VIA` → 精确 `Polygon`，按 `layerId` 映射物理层（Top / Bottom / Inner1~N / MultiLayer / Silkscreen / BoardOutline）。
-   - `COMPONENT` 局部 → 全局坐标变换：根据器件 `(x, y, rotation, mirrored)` 映射封装子图元到板级坐标，重点验证底层镜像后的翻转规则。
-   - `POUR`（铺铜）：优先检查实导 `.epcb2` 中是否已携带实际填充铜皮多边形；若仅存外框，则以闭合多边形扣除同层异网络 `PAD`/`VIA`/`LINE` 的避让区（Clearance）及 `FILL`/板框挖槽，构建近似真实铜皮几何。
+   - `BOARD`（单例 `id="BOARD"`）：通过 `TPcbComplexPolygon`（扁平指令流 `L` / `ARC` / `CARC` / `["R",...]` / `["CIRCLE",...]`）给出板框外轮廓。
+   - `LINE` / `ARC` / `POLY` → `LineString.buffer(width / 2)`（自动过滤端点距离 `< 0.1 mil` 或 `width <= 0` 的退化线段，以及 `angle` 接近 `0/±360` 的退化 `ARC`）。
+   - `PAD`（`ELLIPSE`/`RECT`/`OVAL`/`POLYGON` + `hole`）& `VIA` → 精确 `Polygon`；元件引脚网络映射由键式 id `["PAD_NET", componentId, padNum, padLocalId]` 的 `PAD_NET` 关联。
+   - `COMPONENT` 局部 → 全局坐标变换：根据 `COMPONENT` 的 `(x, y, angle, layerId)` 及关联 `ATTR(key="Footprint")` 的封装文档 `uuid`，将封装子图元映射到板级坐标（底层元件自动翻转层号与镜像坐标）。
+   - **铜皮真实几何（已核实重大利好）**：
+     - `POUR` 存覆铜边框与属性（`layerId`/`netName`/`order`），而 **`POURED`**（键式 id `["POURED", pour_id]`）**已直接缓存嘉立创EDA计算好的真实铜皮多边形与热焊盘/焊盘避让挖空洞**（`pourFill[].fill=true` 为带洞铜皮多边形，`fill=false` 为热焊盘/网格描边）！
+     - 内电层由 **`LAYER_FILL`**（键式 id `["LAYER_FILL", layerId]`）提供真实内电层填充多边形。
+     - 仅当某 `POUR` 缺失对应 `POURED` 缓存时，才回退到几何布尔扣减近似铜皮。
+   - **丝印文字（已核实）**：包含两类来源——独立文字 `STRING` 与器件挂接属性 **`ATTR`**（如 `key="Designator"`、`valueVisible=true`、`layerId ∈ {3, 4}`，且需同时兼容 `groupID` 与 `groupId` 两种字段拼法），两者均携带完整的 `x/y/fontSize/strokeWidth/origin/angle/mirror/reverse/expansion`。
 3. **双索引构建**：
    - **空间索引**：按物理层构建 `shapely.STRtree`（R-Tree），将邻域碰撞查询压到毫秒级，支持 500+ 器件大板。
    - **电气拓扑图**：使用 `networkx` 按 `netName` 对同网络相交的 `PAD`、`VIA`、`LINE`、铜皮建图，支持真实电气最短路长度计算。
-4. **PoC 首日核实清单（导出真实 4 层板后立即验证）**：
-   - `POUR` 记录是否仅包含外框，还是已包含铺铜后的实际铜皮多边形？
-   - 丝印文字（`STRING`/`TEXT`）的锚点、字高、线宽、旋转角、字形包围盒如何表达？
-   - 删除记录在日志流中的具体标记字段是什么？
 
 ---
 
