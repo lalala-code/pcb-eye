@@ -72,8 +72,9 @@ powershell -ExecutionPolicy Bypass -File scripts/run_demo.ps1
   - 左图：`BEFORE (16 conflicts)` — 亮红标出 16 处压过孔丝印（含中文丝印 `>_ AI 画板`）。
   - 右图：`AFTER (0 conflicts)` — 16 处冲突全部归零，字标紧贴父器件、0 重叠、0 出界。
   - 终端高亮：`validator: PASSED (before_err=81, after_err=81, delta=0)` 与 `rollback: rolled_back (SHA-256 EXACT MATCH)`。
+  - **（强烈推荐加分镜头）**：本机已装嘉立创EDA专业版 `>= V4.1.70` 时，在回滚前顺手执行一次 `uv run pcb-eye drc out/demo/sandbox_case03`，展示真实嘉立创EDA无头打开写回后的 `.eprj3` 并跑官方 `eda.pcb_Drc.checkDetailed`，确认 **新增 DRC 违规 = 0**！
 - **口播要点**：
-  > 「写回修改我们绝不盲改：第一步 Dry-Run 生成左右拼接对比图和确认令牌；第二步确认写回时自动打快照、严格写入 `PCB` 区段末尾递增 `ticket`，并立刻调用嘉立创官方 `validate-source.js` 做差分校验，确保新增报错为 0；第三步支持一键 `rollback` 按 SHA-256 逐字节完美还原。」
+  > 「写回修改我们绝不盲改：第一步 Dry-Run 生成左右拼接对比图和确认令牌；第二步确认写回时自动打快照、严格写入 `PCB` 区段末尾递增 `ticket`，并同时通过嘉立创官方 `validate-source.js` 差分校验与本机嘉立创EDA `4.1.140` 无头官方 DRC 复验，确保新增报错为 0；第三步支持一键 `rollback` 按 SHA-256 逐字节完美还原。」
 
 ---
 

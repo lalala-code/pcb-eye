@@ -1,8 +1,12 @@
 # pcb-eye (`lceda-spatial-eye`)
 
-> 给所有 PCB Agent 装上“眼睛”的**零训练空间感知与视觉审查引擎**（面向嘉立创EDA专业版 `.eprj3` / `.epcb2` 工程，提供 **CLI + 8 原子 MCP Server + Agent Skill**）
+`#嘉立创EDA AI生态热身赛` · `工具生态赛道（CLI + MCP）` · `兼容 AI Agent 赛道（Skill）` · `MIT License` · `Python >= 3.10`
+
+> 给所有 PCB Agent 装上“眼睛”的**零训练空间感知与视觉审查引擎**（面向嘉立创EDA专业版 `.eprj3` / `.epcb2` 工程，提供 **12 命令 CLI + 8 原子 MCP Server + Agent Skill + 无头 `lceda-pro` 官方 DRC 联动**）
 
 本项目面向 **嘉立创EDA「AI 驱动硬件开发工具生态热身赛」**（截止日期：**2027-02-12**），主攻 **工具生态赛道**，同时通过配套的 [pcb-visual-review Skill](skills/pcb-visual-review/SKILL.md) 支持无缝组合进入 **AI Agent 赛道**。
+
+> **实机演示视频（1080p）**：待录制上传 B 站与 GitHub Release 后填入直链；完整 3 分钟录屏提纲与一键沙盒演示脚本见 [docs/demo-script.md](docs/demo-script.md) 与 [scripts/run_demo.ps1](scripts/run_demo.ps1)。
 
 ---
 
@@ -236,10 +240,24 @@ claude mcp add pcb-eye -- uv --directory /绝对路径/到/jlcaitool run pcb-eye
 
 ---
 
-## 九、项目目录结构
+## 九、已知边界与局限性（Limitations）
+
+为便于评委与使用者准确评估本工具的适用范围，明确列出当前版本（`v0.1.0`）的已知边界：
+
+1. **写回范围有意限定在「丝印文字重排」（零电气风险边界）**：`fix-silkscreen` 仅调整冲突的 `STRING` / `ATTR` 位号坐标与朝向，不自动修改铜皮、走线或器件封装位置；默认跳过宽度 `> 12 mm` 的整板装饰大标语（除非显式传入 `--include-large`）；在极端满密 0201 板卡上可能仅减少大部分冲突而无法保证 100% 归零。
+2. **纯 `.epcb2` 独立工作，暂未解析原理图 `.esch2`**：去耦电容与高速网络识别基于 `.epcb2` 内的 `PAD_NET` 连接关系、位号规则（`U*/IC*`、`C*`）与常见电源/高速网络命名正则；若工程采用非常规命名（如自定义电源网 `RAIL_A` 或芯片位号 `N1`），高速网络可通过 `--net-patterns` 覆盖，非常规电源网/器件命名在后续版本再扩展配置项。
+3. **几何/拓扑分析而非全波电磁场仿真**：回流路径跨分割与去耦回路分析输出的是确定性几何缝隙长度与实际走线/过孔最短路长度，旨在快速拦截高频布局布线隐患，不能替代 HyperLynx / HFSS 等 3D 电磁场 SI/PI 仿真。
+4. **桌面端无头 DRC 依赖本机安装嘉立创EDA专业版 `>= V4.1.70`**：若离线环境未安装客户端，`pcb-eye` 全部 6 大空间原语、渲染、MCP 与丝印修复（配合 `validate-source.js`）仍可独立运行，仅 `pcb-eye drc` 需本机存在 `lceda-pro` 可执行文件。
+5. **量化评测对比口径透明声明**：[benchmark_report.md](benchmarks/results/benchmark_report.md) 中的「裸全板图 vs `pcb-eye`」对比基于真实板物理遮挡率、ViT `14px` Patch 分辨率、有效光学放大倍数与 Token 体积等客观可复现指标，以及 20 项 Ground-Truth 用例的确定性实测，未虚构或外推第三方收费 VLM API 分数。
+
+---
+
+## 十、项目目录结构
 
 ```text
 jlcaitool/
+├── LICENSE                                # MIT 开源协议
+├── .gitattributes                         # 强制 LF 行尾（防 .epcb2 CRLF 损坏）
 ├── pyproject.toml
 ├── README.md                              # 中文终稿说明、验收总表、MCP 配置与失败处理记录
 ├── docs/
@@ -267,3 +285,9 @@ jlcaitool/
 │   └── results/                           # 自动生成的量化对比报告 (MD + JSON)
 └── tests/                                 # 32 项单元与真实板集成回归测试
 ```
+
+---
+
+## 十一、开源协议（License）
+
+本项目采用 [MIT License](LICENSE) 开源，欢迎任意 PCB AI Agent、EDA 工具链或硬件团队免费使用、集成与二次开发。
