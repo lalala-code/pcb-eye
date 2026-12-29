@@ -76,11 +76,17 @@ def create_server() -> Any:
         project_path: str,
         net_patterns: list[str] | None = None,
         min_split_mm: float = 0.8,
+        stitch_radius_mm: float = 2.5,
         board_index: int = 0,
     ) -> dict[str, Any]:
-        """Detect high-speed/differential/clock traces crossing reference plane voids or plane splits."""
+        """Detect high-speed/differential/clock traces crossing reference plane voids/splits and un-stitched layer transitions (island-level copper connectivity verified)."""
         model = load_board_model(project_path, board_index=board_index)
-        return check_return_path(model, net_patterns=net_patterns, min_split_mm=min_split_mm).to_dict()
+        return check_return_path(
+            model,
+            net_patterns=net_patterns,
+            min_split_mm=min_split_mm,
+            stitch_radius_mm=stitch_radius_mm,
+        ).to_dict()
 
     @mcp.tool()
     def pcb_audit_decoupling(
@@ -89,7 +95,7 @@ def create_server() -> Any:
         power_net_patterns: list[str] | None = None,
         board_index: int = 0,
     ) -> dict[str, Any]:
-        """Measure true routed copper+via decoupling loop lengths from capacitors to IC power pins."""
+        """Measure void-avoiding copper+via decoupling loops (length, area, estimated inductance), detect open-ground returns and multi-IC shared decoupling capacitors."""
         model = load_board_model(project_path, board_index=board_index)
         return check_decoupling_loops(
             model, max_loop_mm=max_loop_mm, power_net_patterns=power_net_patterns
@@ -149,6 +155,7 @@ def create_server() -> Any:
         net_name: str | None = None,
         roi_mm: list[float] | None = None,
         size_px: int = 1024,
+        layer: str = "both",
         save_path: str | None = None,
         board_index: int = 0,
     ) -> list[Any]:
@@ -168,6 +175,7 @@ def create_server() -> Any:
                 net_name=net_name,
                 roi_mm=roi_tuple,
                 size_px=size_px,
+                layer=layer,
             )
             saved = str(res.save(save_path)) if save_path else None
             meta = res.metadata_dict()

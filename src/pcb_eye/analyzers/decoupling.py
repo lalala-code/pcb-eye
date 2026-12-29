@@ -20,10 +20,10 @@ from shapely.geometry import (
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
 from shapely.prepared import PreparedGeometry, prep
-from shapely.strtree import STRtree
 
+from pcb_eye.analyzers._copper_graph import wire_planar_track_junctions
 from pcb_eye.analyzers.models import AnalyzerResult, Finding, make_roi_mm_from_bounds_mil
-from pcb_eye.geometry.spatial_ir import BoardModel, ComponentGeom, PadGeom
+from pcb_eye.geometry.spatial_ir import BoardModel, ComponentGeom, PadGeom, TrackGeom
 from pcb_eye.parser.layers import LayerId, layer_name
 from pcb_eye.parser.models import MIL_TO_MM, mil_to_mm, mm_to_mil
 
@@ -285,8 +285,9 @@ def _build_net_graph(model: BoardModel, net_name: str) -> _NetGraph:
     pour_islands_by_node: dict[str, set[str]] = {}
     island_polys: dict[str, tuple[Polygon, PreparedGeometry]] = {}
 
-    # Collect per-layer terminal geometries for fast STRtree intersection matching
+    # Collect per-layer terminal geometries & tracks for fast STRtree intersection matching
     layer_nodes: dict[int, list[tuple[str, BaseGeometry, tuple[float, float]]]] = {}
+    layer_tracks: dict[int, list[tuple[TrackGeom, str, str]]] = {}
 
     def register(node_id: str, layer_ids: list[int], geom: BaseGeometry, xy: tuple[float, float]) -> None:
         g.add_node(node_id)
@@ -321,14 +322,41 @@ def _build_net_graph(model: BoardModel, net_name: str) -> _NetGraph:
         register(n0, [trk.layer_id], Point(c0[0], c0[1]).buffer(r_buf, quad_segs=4), (c0[0], c0[1]))
         register(n1, [trk.layer_id], Point(c1[0], c1[1]).buffer(r_buf, quad_segs=4), (c1[0], c1[1]))
         length_mm = trk.centerline.length * MIL_TO_MM
-        g.add_edge(n0, n1, weight=length_mm, length_mm=length_mm, via_hop=0)
+        g.add_edge(
+            n0,
+            n1,
+            weight=length_mm,
+            length_mm=length_mm,
+            via_hop=0,
+            verified_copper=True,
+            path_mil=[(float(x), float(y)) for x, y in trk.centerline.coords],
+        )
+        layer_tracks.setdefault(trk.layer_id, []).append((trk, n0, n1))
 
-    # 4. Connect spatially intersecting same-layer primitives via STRtree
+    # 4. Connect spatially intersecting same-layer primitives + T/X-junctions via STRtree
     for lid, items in layer_nodes.items():
         if len(items) < 2:
             continue
-        geoms = [it[1] for it in items]
-        tree = STRtree(geoms)
+        layer_pours = [
+            p
+            for p in model.pours
+            if p.layer_id == lid
+            and p.net_name == net_name
+            and p.copper_geom is not None
+            and not p.copper_geom.is_empty
+        ]
+        layer_pour_polys = [poly for p in layer_pours for poly in _iter_polygons(p.copper_geom)]
+
+        tree = wire_planar_track_junctions(
+            g,
+            coords,
+            lid,
+            items,
+            layer_tracks.get(lid, []),
+            layer_pour_polys,
+            connect_tol_mil=_CONNECT_TOL_MIL,
+            via_penalty_mm=_VIA_LENGTH_PENALTY_MM,
+        )
         for i, (nid_a, geom_a, xy_a) in enumerate(items):
             probe = geom_a.buffer(_CONNECT_TOL_MIL)
             for j in tree.query(probe, predicate="intersects"):
@@ -344,14 +372,6 @@ def _build_net_graph(model: BoardModel, net_name: str) -> _NetGraph:
                 g.add_edge(nid_a, nid_b, weight=weight, length_mm=dist_mm, via_hop=via_hop)
 
         # 5. Connect terminals touching the same copper pour island on this layer
-        layer_pours = [
-            p
-            for p in model.pours
-            if p.layer_id == lid
-            and p.net_name == net_name
-            and p.copper_geom is not None
-            and not p.copper_geom.is_empty
-        ]
         if not layer_pours:
             continue
 

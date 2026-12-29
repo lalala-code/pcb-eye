@@ -18,8 +18,8 @@ from shapely.geometry import (
 )
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import linemerge, unary_union
-from shapely.strtree import STRtree
 
+from pcb_eye.analyzers._copper_graph import wire_planar_track_junctions
 from pcb_eye.analyzers.models import AnalyzerResult, Finding, make_roi_mm_from_bounds_mil
 from pcb_eye.analyzers.summary import ordered_copper_stackup
 from pcb_eye.geometry.spatial_ir import BoardModel, PadGeom, TrackGeom, ViaGeom
@@ -102,11 +102,14 @@ def _build_net_plane_graph(
     isolated island cannot silently satisfy reference-plane continuity.
     """
     g = nx.Graph()
+    coords: dict[str, tuple[float, float]] = {}
     all_copper = model.copper_layers or [LayerId.TOP, LayerId.BOTTOM]
     layer_nodes: dict[int, list[tuple[str, BaseGeometry, tuple[float, float]]]] = {}
+    layer_tracks: dict[int, list[tuple[TrackGeom, str, str]]] = {}
 
     def register(nid: str, lids: list[int], geom: BaseGeometry, xy: tuple[float, float]) -> None:
         g.add_node(nid)
+        coords[nid] = xy
         for lid in lids:
             layer_nodes.setdefault(lid, []).append((nid, geom, xy))
 
@@ -132,10 +135,19 @@ def _build_net_plane_graph(
         register(n0, [trk.layer_id], Point(c0[0], c0[1]).buffer(r_buf, quad_segs=4), (c0[0], c0[1]))
         register(n1, [trk.layer_id], Point(c1[0], c1[1]).buffer(r_buf, quad_segs=4), (c1[0], c1[1]))
         g.add_edge(n0, n1, weight=trk.centerline.length * MIL_TO_MM)
+        layer_tracks.setdefault(trk.layer_id, []).append((trk, n0, n1))
 
     for lid, items in layer_nodes.items():
-        geoms = [it[1] for it in items]
-        tree = STRtree(geoms)
+        islands_on_layer = pour_islands_by_layer.get(lid, {}).get(net_name, [])
+        tree = wire_planar_track_junctions(
+            g,
+            coords,
+            lid,
+            items,
+            layer_tracks.get(lid, []),
+            [poly for _, poly in islands_on_layer],
+            connect_tol_mil=_CONNECT_TOL_MIL,
+        )
         for i, (nid_a, geom_a, xy_a) in enumerate(items):
             probe = geom_a.buffer(_CONNECT_TOL_MIL)
             for j in tree.query(probe, predicate="intersects"):
@@ -147,7 +159,7 @@ def _build_net_plane_graph(
                 if not g.has_edge(nid_a, nid_b) or d_mm < g[nid_a][nid_b]["weight"]:
                     g.add_edge(nid_a, nid_b, weight=d_mm)
 
-        for island_id, poly in pour_islands_by_layer.get(lid, {}).get(net_name, []):
+        for island_id, poly in islands_on_layer:
             g.add_node(island_id)
             island_probe = poly.buffer(_CONNECT_TOL_MIL)
             for k in tree.query(island_probe, predicate="intersects"):

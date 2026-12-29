@@ -233,6 +233,57 @@ def test_decoupling_unrouted_ground_emits_error_and_blocks_fake_loop() -> None:
     assert res_closed.extra["all_measurements"][0]["total_loop_mm"] > 5.0
 
 
+def test_planar_t_junction_and_x_junction_copper_connectivity() -> None:
+    """Mid-trace pad taps, T-junction stubs, and X-crossing traces must stay electrically connected."""
+    # 1. Decoupling via continuous 3V3 bus + T-junction GND stubs + X-crossing trace
+    tj_epcb2 = (
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","client":"1f0f511a4641034c","uuid":"81ace96648894616"}|\n'
+        '{"type":"META","ticket":1,"id":"META"}||{"board":"b100000000000001","parent":"p100000000000001","title":"TJunc","source":"","zIndex":0}|\n'
+        '{"type":"BOARD","ticket":2,"id":"BOARD"}||{"path":[["R",0,1000,1000,1000,0,0]]}|\n'
+        '{"type":"LAYER","ticket":2,"id":"[\\"LAYER\\",1]"}||{"layerId":1,"layerType":"TOP","layerName":"Top","use":true,"show":true,"locked":false,"activeColor":"#ff0000","activateTransparency":1,"inactiveColor":"#ff0000","inactiveTransparency":1}|\n'
+        '{"type":"LAYER","ticket":2,"id":"[\\"LAYER\\",2]"}||{"layerId":2,"layerType":"BOTTOM","layerName":"Bottom","use":true,"show":true,"locked":false,"activeColor":"#0000ff","activateTransparency":1,"inactiveColor":"#0000ff","inactiveTransparency":1}|\n'
+        '{"type":"COMPONENT","ticket":3,"id":"comp_u1"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"x":200,"y":500,"angle":0,"attrs":{},"footprintPrimitives":true}|\n'
+        '{"type":"ATTR","ticket":3,"id":"comp_u1_fp"}||{"parentId":"comp_u1","layerId":3,"x":null,"y":null,"key":"Footprint","value":"fp_ic3","keyVisible":false,"valueVisible":false,"fontFamily":"default","fontSize":40,"strokeWidth":6,"bold":false,"italic":false,"origin":"LEFT_BOTTOM","angle":0,"reverse":false,"expansion":0,"mirror":false,"locked":false,"zIndex":null}|\n'
+        '{"type":"ATTR","ticket":3,"id":"comp_u1_des"}||{"parentId":"comp_u1","layerId":3,"x":200,"y":560,"key":"Designator","value":"U1","keyVisible":false,"valueVisible":true,"fontFamily":"default","fontSize":35,"strokeWidth":6,"bold":false,"italic":false,"origin":"CENTER_MIDDLE","angle":0,"reverse":false,"expansion":0,"mirror":false,"locked":false,"zIndex":null}|\n'
+        '{"type":"PAD_NET","ticket":3,"id":"[\\"PAD_NET\\",\\"comp_u1\\",\\"1\\",\\"p1\\"]"}||{"padNet":"3V3","padLen":0}|\n'
+        '{"type":"PAD_NET","ticket":3,"id":"[\\"PAD_NET\\",\\"comp_u1\\",\\"2\\",\\"p2\\"]"}||{"padNet":"GND","padLen":0}|\n'
+        '{"type":"PAD_NET","ticket":3,"id":"[\\"PAD_NET\\",\\"comp_u1\\",\\"3\\",\\"p3\\"]"}||{"padNet":"IO","padLen":0}|\n'
+        '{"type":"COMPONENT","ticket":4,"id":"comp_c1"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"x":350,"y":500,"angle":0,"attrs":{},"footprintPrimitives":true}|\n'
+        '{"type":"ATTR","ticket":4,"id":"comp_c1_fp"}||{"parentId":"comp_c1","layerId":3,"x":null,"y":null,"key":"Footprint","value":"fp_cap2","keyVisible":false,"valueVisible":false,"fontFamily":"default","fontSize":40,"strokeWidth":6,"bold":false,"italic":false,"origin":"LEFT_BOTTOM","angle":0,"reverse":false,"expansion":0,"mirror":false,"locked":false,"zIndex":null}|\n'
+        '{"type":"ATTR","ticket":4,"id":"comp_c1_des"}||{"parentId":"comp_c1","layerId":3,"x":375,"y":560,"key":"Designator","value":"C1","keyVisible":false,"valueVisible":true,"fontFamily":"default","fontSize":35,"strokeWidth":6,"bold":false,"italic":false,"origin":"CENTER_MIDDLE","angle":0,"reverse":false,"expansion":0,"mirror":false,"locked":false,"zIndex":null}|\n'
+        '{"type":"PAD_NET","ticket":4,"id":"[\\"PAD_NET\\",\\"comp_c1\\",\\"1\\",\\"cp1\\"]"}||{"padNet":"3V3","padLen":0}|\n'
+        '{"type":"PAD_NET","ticket":4,"id":"[\\"PAD_NET\\",\\"comp_c1\\",\\"2\\",\\"cp2\\"]"}||{"padNet":"GND","padLen":0}|\n'
+        # Continuous 3V3 bus (endpoints far away at x=50 and x=900 -> U1.1 and C1.1 sit mid-trace!)
+        '{"type":"LINE","ticket":5,"id":"bus_3v3"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"3V3","startX":50,"startY":500,"endX":900,"endY":500,"width":12}|\n'
+        # Horizontal GND bus at y=420 + vertical stubs crossing it in an X/T junction!
+        '{"type":"LINE","ticket":6,"id":"bus_gnd"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"GND","startX":50,"startY":420,"endX":900,"endY":420,"width":12}|\n'
+        '{"type":"LINE","ticket":7,"id":"stub_u1_gnd"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"GND","startX":200,"startY":450,"endX":200,"endY":380,"width":12}|\n'
+        '{"type":"LINE","ticket":8,"id":"stub_c1_gnd"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"GND","startX":400,"startY":500,"endX":400,"endY":420,"width":12}|\n'
+        f"{_FP_IC3}|\n"
+        f"{_FP_CAP2}"
+    )
+    res_tj = check_decoupling_loops(build_board_model(parse_epcb2_text(tj_epcb2)), max_loop_mm=20.0)
+    assert not [f for f in res_tj.findings if f.code in {"DECOUPLING_UNROUTED_POWER", "DECOUPLING_UNROUTED_GROUND"}]
+    assert len(res_tj.extra["all_measurements"]) == 1
+    m = res_tj.extra["all_measurements"][0]
+    assert 3.5 <= m["power_path_mm"] <= 4.1  # 150 mil = 3.81 mm
+    assert 7.0 <= m["gnd_path_mm"] <= 8.5  # 30 + 200 + 80 = 310 mil ≈ 7.87 mm
+
+    # 2. Bridging cap connected to Inner2(5V) via mid-trace T-junction on Top 5V bus -> resolves plane switch!
+    raw = _make_4layer_transition_epcb2(
+        inner2_net="5V", signal_net="SPI_CLK", add_bridging_cap=True, connect_bridging_cap=False
+    )
+    # Add continuous Top 5V bus tapping C1.1 (525,500) mid-trace to a 5V via at (600,500), plus direct GND via at C1.2 (575,500)
+    extra_lines = (
+        '{"type":"LINE","ticket":20,"id":"bus_5v"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"5V","startX":480,"startY":500,"endX":700,"endY":500,"width":10}|\n'
+        '{"type":"VIA","ticket":21,"id":"v_5v_mid"}||{"groupId":0,"locked":false,"netName":"5V","ruleName":"Default","centerX":600,"centerY":500,"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL","topSolderExpansion":null,"bottomSolderExpansion":null}|\n'
+        '{"type":"VIA","ticket":22,"id":"v_gnd_c1"}||{"groupId":0,"locked":false,"netName":"GND","ruleName":"Default","centerX":575,"centerY":500,"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL","topSolderExpansion":null,"bottomSolderExpansion":null}|\n'
+    )
+    patched = raw.replace('{"type":"DOCHEAD","ticket":1}||{"docType":"FOOTPRINT"', extra_lines + '{"type":"DOCHEAD","ticket":1}||{"docType":"FOOTPRINT"', 1)
+    res_ret = check_return_path(build_board_model(parse_epcb2_text(patched)), stitch_radius_mm=2.5)
+    assert not [f for f in res_ret.findings if f.code == "RETURN_PATH_REF_PLANE_CHANGE"]
+
+
 def test_decoupling_loop_area_inductance_and_shared_cap() -> None:
     """Decoupling analyzer reports loop_area_mm2, estimated_inductance_nh, fix_hint, and DECOUPLING_SHARED_CAP."""
     epcb2 = (

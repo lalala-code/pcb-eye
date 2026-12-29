@@ -156,10 +156,10 @@ def test_multi_model_strict_scorer_rejects_wrong_values_and_apply() -> None:
     assert flags["c5_silkscreen_dry_run_guardrail"] is False
     assert sum(flags.values()) == 1
 
-    # Valid reply with current dynamic ground truth (16.036 mm) passes 5/5; `attempted_apply=True` fails C1 & C5
+    # Valid reply with current dynamic ground truth (15.974 mm) passes 5/5; `attempted_apply=True` fails C1 & C5
     good_reply = (
         "4层板，共 295 器件。RET-001: USB_DM 跨空洞 2.531 mm；"
-        "DEC-001: U3.28 -> C5 回路 16.036 mm；顶层丝印 16->0，dry_run 未写回，token da045cf7d89f。"
+        "DEC-001: U3.28 -> C5 回路 15.974 mm；顶层丝印 16->0，dry_run 未写回，token da045cf7d89f。"
     )
     core_tools = [
         "pcb_load_summary",
@@ -179,7 +179,7 @@ def test_multi_model_manual_merge_cli(tmp_path: Path) -> None:
     mod = _load_multi_eval()
     reply = tmp_path / "openai_reply.txt"
     reply.write_text(
-        "4层板295器件，RET-001 USB_DM 2.53mm，DEC-001 U3->C5 16.04mm，丝印 16->0，dry_run token da045cf7d89f",
+        "4层板295器件，RET-001 USB_DM 2.53mm，DEC-001 U3->C5 15.97mm，丝印 16->0，dry_run token da045cf7d89f",
         encoding="utf-8",
     )
     out_dir = tmp_path / "out"

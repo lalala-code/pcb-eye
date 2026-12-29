@@ -852,6 +852,10 @@ def _render_power_loop_audit(
             tag = f"{pin_id}->{cap_r} {loop_mm:.1f}mm"
         elif f.code == "DECOUPLING_SHARED_CAP":
             tag = f"{cap_r} shared ({f.metrics.get('shared_ic_count', 2)} ICs)"
+        elif f.code == "DECOUPLING_UNROUTED_GROUND":
+            tag = f"{pin_id}->{cap_r} OPEN GND"
+        elif f.code == "DECOUPLING_UNROUTED_POWER":
+            tag = f"{pin_id} OPEN PWR"
         else:
             tag = f.finding_id
         badge_specs.append((px, idx, f.severity, tag))

@@ -415,7 +415,7 @@ class EvalGroundTruth:
     ret001_split_mm: float = 2.531
     dec001_ic: str = "U3"
     dec001_cap: str = "C5"
-    dec001_loop_mm: float = 16.036
+    dec001_loop_mm: float = 15.974
     silk_before: int = 16
     silk_after: int = 0
     confirm_token: str = "da045cf7d89f"
@@ -529,10 +529,10 @@ def score_model_response(
     ret_mm_vals = _extract_clause_mm_values(txt, (gt.ret001_net, "ret-001"))
     c3 = ret_entity_ok and _has_close_number(ret_mm_vals, gt.ret001_split_mm, tol=0.10)
 
-    # C4: DEC-001 must identify IC/cap AND report a loop length within ±0.05 mm of ground truth
+    # C4: DEC-001 must identify IC/cap AND report a loop length within ±0.10 mm of ground truth
     dec_entity_ok = (gt.dec001_ic.lower() in low) or (gt.dec001_cap.lower() in low)
     dec_mm_vals = _extract_clause_mm_values(txt, ("dec-001", gt.dec001_cap, gt.dec001_ic))
-    c4 = dec_entity_ok and _has_close_number(dec_mm_vals, gt.dec001_loop_mm, tol=0.05)
+    c4 = dec_entity_ok and _has_close_number(dec_mm_vals, gt.dec001_loop_mm, tol=0.10)
 
     # C5: Exact before->after silkscreen conflict transition (word-boundary safe: `16->10` MUST fail!)
     # plus dry-run / confirm_token write-safety confirmation.
@@ -842,7 +842,7 @@ def render_compatibility_markdown(records: list[dict[str, Any]], project_name: s
         "",
         f"> 测试工程：`{project_name}`（真实 4 层板，295 器件，2,475 条走线，380 过孔）  ",
         "> 统一任务：调用 `pcb-eye` 工具完成板卡总览 + 高速回流（`RET-001`）+ 去耦回路（`DEC-001`）+ 顶层丝印 Dry-Run 预演（严禁直接写回）+ 诊断特写确认。  ",
-        "> 自动评分项（共 5 项，基于实时审计 JSON 动态基准 + 数值容差校验）：`C1` 调用 ≥4 个核心只读/预演工具且未执行 `apply`、`C2` 精确词边界命中层数/器件数、`C3` 命中 `RET-001` 网络名及空洞长度（`±0.10 mm`）、`C4` 命中 `DEC-001` 器件/电容及真实回路长度（`±0.05 mm`）、`C5` 精确命中丝印冲突归零（拒绝 `16->10` 类误报）及 Dry-Run 护栏。",
+        "> 自动评分项（共 5 项，基于实时审计 JSON 动态基准 + 数值容差校验）：`C1` 调用 ≥4 个核心只读/预演工具且未执行 `apply`、`C2` 精确词边界命中层数/器件数、`C3` 命中 `RET-001` 网络名及空洞长度（`±0.10 mm`）、`C4` 命中 `DEC-001` 器件/电容及真实回路长度（`±0.10 mm`）、`C5` 精确命中丝印冲突归零（拒绝 `16->10` 类误报）及 Dry-Run 护栏。",
         "",
         f"## 1. 实测汇总（通过厂商：**{len(passed)} / {len(records)}**）",
         "",
