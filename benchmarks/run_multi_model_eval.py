@@ -67,6 +67,7 @@ class VendorPreset:
     api_key_envs: tuple[str, ...]
     supports_vision: bool = False
     supports_tools: bool = True
+    fallback_models: tuple[str, ...] = ()
     notes: str = ""
 
 
@@ -95,20 +96,22 @@ VENDOR_PRESETS: dict[str, VendorPreset] = {
         key="qwen-vl",
         vendor_label="Alibaba (Qwen-VL)",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-        default_model="qwen-vl-max",
+        default_model="qwen3-vl-plus",
         api_key_envs=("DASHSCOPE_API_KEY", "QWEN_API_KEY"),
         supports_vision=True,
         supports_tools=True,
+        fallback_models=("qwen3.5-plus", "qwen-vl-plus"),
         notes="DashScope Multimodal VLM (Set-of-Mark PNG visual verification)",
     ),
     "minimax": VendorPreset(
         key="minimax",
         vendor_label="MiniMax",
         base_url="https://api.minimaxi.com/v1",
-        default_model="MiniMax-M1",
+        default_model="MiniMax-M4",
         api_key_envs=("MINIMAX_API_KEY",),
-        supports_vision=False,
+        supports_vision=True,
         supports_tools=True,
+        fallback_models=("MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7"),
         notes="MiniMax OpenAI-compatible API (override --base-url https://api.minimax.io/v1 for international keys)",
     ),
     "openai": VendorPreset(
@@ -680,11 +683,13 @@ def render_compatibility_markdown(records: list[dict[str, Any]], project_name: s
     ]
     for r in records:
         tok_s = f"{r['total_tokens']:,}" if r.get("total_tokens") else "-"
+        lat_val = r.get("latency_s")
+        lat_s = f"{lat_val}" if lat_val and float(lat_val) > 0 else "-"
         vis_s = "VLM" if r.get("supports_vision") else "Text"
         st = r.get("status", "unknown").upper()
         lines.append(
             f"| {r['vendor']} | `{r['model']}` | `{r['mode']}` | {vis_s} | {r.get('tool_call_count', 0)} | "
-            f"**{r['score']}/{r['max_score']}** | {r.get('latency_s', 0)} | {tok_s} | **{st}** | {r.get('timestamp_utc', '')} |"
+            f"**{r['score']}/{r['max_score']}** | {lat_s} | {tok_s} | **{st}** | {r.get('timestamp_utc', '')} |"
         )
 
     lines.extend(["", "## 2. 各厂商逐项核验明细与响应摘要", ""])
@@ -722,9 +727,15 @@ def render_compatibility_markdown(records: list[dict[str, Any]], project_name: s
 
 
 def _merge_records(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    by_key: dict[tuple[str, str], dict[str, Any]] = {
-        (str(r.get("vendor")), str(r.get("model"))): r for r in existing
+    passed_vendors = {
+        str(r.get("vendor")) for r in incoming if r.get("status") in {"passed", "partial"}
     }
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in existing:
+        # Automatically prune stale 404/error rows for a vendor once that vendor has a valid run
+        if r.get("status") == "error" and str(r.get("vendor")) in passed_vendors:
+            continue
+        by_key[(str(r.get("vendor")), str(r.get("model")))] = r
     for rec in incoming:
         by_key[(str(rec.get("vendor")), str(rec.get("model")))] = rec
     return list(by_key.values())
@@ -814,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         executor = LocalPcbEyeExecutor(project_path)
 
-        targets: list[tuple[str, str, str, str, bool]] = []  # (label, base_url, model, api_key, vision)
+        targets: list[tuple[str, str, list[str], str, bool]] = []  # (label, base_url, models_to_try, api_key, vision)
         if args.vendors == "custom":
             if not (args.vendor_label and args.base_url and args.model_override and args.api_key_env):
                 print("error: --vendors custom requires --vendor-label, --base-url, --model-override, --api-key-env.")
@@ -823,7 +834,7 @@ def main(argv: list[str] | None = None) -> int:
             if not key_val:
                 print(f"error: env var `{args.api_key_env}` is empty.")
                 return 2
-            targets.append((args.vendor_label, args.base_url, args.model_override, key_val, args.vision))
+            targets.append((args.vendor_label, args.base_url, [args.model_override], key_val, args.vision))
         else:
             keys_to_check = (
                 [v.strip().lower() for v in args.vendors.split(",") if v.strip()]
@@ -841,10 +852,14 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"[SKIP] {preset.vendor_label} ({vk}): set {' or '.join(env_tuple)} to enable.")
                     continue
                 base_u = args.base_url or preset.base_url
-                mdl = args.model_override or preset.default_model
+                models_try = (
+                    [args.model_override]
+                    if args.model_override
+                    else [preset.default_model, *preset.fallback_models]
+                )
                 vis = args.vision or preset.supports_vision
-                print(f"[RUN ] {preset.vendor_label} | model={mdl} | vision={vis} | key_env={env_used}")
-                targets.append((preset.vendor_label, base_u, mdl, key_val, vis))
+                print(f"[RUN ] {preset.vendor_label} | models={models_try} | vision={vis} | key_env={env_used}")
+                targets.append((preset.vendor_label, base_u, models_try, key_val, vis))
 
         if not targets:
             print(
@@ -853,16 +868,22 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
-        for label, base_u, mdl, key_val, vis in targets:
-            rec = run_single_vendor_eval(
-                vendor_label=label,
-                base_url=base_u,
-                model_name=mdl,
-                api_key=key_val,
-                supports_vision=vis,
-                executor=executor,
-                timeout_s=args.timeout,
-            )
+        for label, base_u, models_try, key_val, vis in targets:
+            rec: VendorEvalRecord | None = None
+            for mdl in models_try:
+                rec = run_single_vendor_eval(
+                    vendor_label=label,
+                    base_url=base_u,
+                    model_name=mdl,
+                    api_key=key_val,
+                    supports_vision=vis,
+                    executor=executor,
+                    timeout_s=args.timeout,
+                )
+                if rec.status != "error" or "HTTP 404" not in (rec.error_message or ""):
+                    break
+                print(f"  [FALLBACK] {label} model '{mdl}' returned HTTP 404, trying next...")
+            assert rec is not None
             print(
                 f"  -> [{rec.status.upper()}] {rec.vendor} ({rec.model}): "
                 f"score={rec.score}/{rec.max_score} tools={rec.tool_call_count} "

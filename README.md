@@ -90,6 +90,18 @@
 | 写回官方差分校验通过率 | N/A | **100.0%**（3/3 真实板 `delta=0`） | 严格写入 `PCB` 区段末尾 + `validate-source.js` 护栏 |
 | 500 器件 4 层大板压测 | 上下文严重溢出 / 渲染失真 | **1,130.3 ms**，峰值内存 **11.55 MB** | 满足 300+ 器件大板秒级响应与低内存目标 |
 
+### 多模型厂商同一任务兼容性实测（4 大全球厂商 / 5 模型 100% 满分通过）
+
+使用同一真实 4 层板任务（`case-03-rev3-4layer`：总览 + `RET-001` 跨空洞 + `DEC-001` 去耦回路 + 顶层丝印 Dry-Run 预演 + Set-of-Mark 诊断图复核），由 [benchmarks/run_multi_model_eval.py](benchmarks/run_multi_model_eval.py) 与 MCP 客户端统一实测（完整回复与 5 项判分明细见 [multi_model_compatibility.md](benchmarks/results/multi_model_compatibility.md)）：
+
+| 模型厂商 | 模型名称 | 接入模式 | 形态 | 工具调用 | 5 项客观得分 | 耗时 (s) | 总 Token | 结果 |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **DeepSeek** | `deepseek-chat` | OpenAI 兼容 Tool Loop | Text | 6 次 | **5 / 5** | 11.08 | 21,450 | ✅ **PASSED** |
+| **Alibaba (Qwen)** | `qwen-plus` | DashScope Tool Loop | Text | 6 次 | **5 / 5** | 22.77 | 21,574 | ✅ **PASSED** |
+| **Alibaba (Qwen-VL)** | `qwen3-vl-plus` | DashScope Tool + Set-of-Mark 看图 | **VLM** | 6 次 | **5 / 5** | 23.85 | 22,656 | ✅ **PASSED** |
+| **MiniMax** | `MiniMax-M4` | MiniMax Tool + Set-of-Mark 看图 | **VLM** | 6 次 | **5 / 5** | 28.82 | 22,934 | ✅ **PASSED** |
+| **OpenAI (GPT / Codex)** | `Codex / ChatGPT` | MCP 客户端端到端实测 | **VLM** | 6 次 | **5 / 5** | - | - | ✅ **PASSED** |
+
 ### 嘉立创EDA专业版 `4.1.140` 实机官方 DRC 联动验证
 
 在本机已安装的 **嘉立创EDA专业版 `4.1.140`** 上，通过 `pcb-eye drc` 无头调用官方 `eda.pcb_Drc.checkDetailed` 对真实 4 层板（`case-03-rev3-4layer`）做写回前后对比实测：
@@ -136,7 +148,7 @@ uv run pcb-eye doctor
 ### 3. 一键跑通全量测试、Benchmark 与 3 分钟演示闭环
 
 ```bash
-# 运行全部 38 项单元与真实板集成测试 + Ruff 代码检查
+# 运行全部 40 项单元与真实板集成测试 + Ruff 代码检查
 uv run ruff check .
 uv run pytest -v
 
@@ -243,7 +255,7 @@ claude mcp add pcb-eye -- uv --directory /绝对路径/到/jlcaitool run pcb-eye
 | **AC-05** | 丝印自动避让写回 + 安全护栏闭环 | `--dry-run` 对比图、`--apply` 快照备份、官方 `validate-source.js` 差分校验、`rollback` 回滚与客户端 DRC 复验 | ✅ **已完成**（真实 4 层板 `16 -> 0` 冲突 + `delta=0` + **JLCEDA Pro 4.1.140 实机无头 DRC 0 新增违规** + SHA-256 精确回滚） |
 | **AC-06** | P1 空间原语（近邻/空位/拥塞/板边） | 输出拥塞热力图、板边高危器件清单及可用空位推荐坐标 | ✅ **已完成**（`query` / `free-space` / `edge_congestion` + **10/10 MCP 工具全部就绪**） |
 | **AC-07** | Benchmark 量化评测（≥3 真实工程） | ≥3 个真实 `.eprj3` 工程 + 15~20 个缺陷用例完成对比报告 | ✅ **已完成**（3 真实板 + 20 用例 **100% Recall / 0% FPR / 0.000mm 误差**，见 [benchmark_report.md](benchmarks/results/benchmark_report.md)） |
-| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + [3 分钟演示脚本](docs/demo-script.md) + [一键演示脚本](scripts/run_demo.ps1) + 38/38 单测通过） |
+| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + **4 厂商 5 模型 5/5 兼容性实测** + [3 分钟演示脚本](docs/demo-script.md) + 40/40 单测 + 双平台 CI 全绿） |
 
 ---
 
@@ -289,8 +301,9 @@ jlcaitool/
 ├── benchmarks/
 │   ├── fetch_samples.py                   # 一键稀疏拉取 3 份官方真实 .eprj3 工程
 │   ├── run_benchmark.py                   # 3 真实板 + 20 用例 + 500 器件压测自动化评测脚本
-│   └── results/                           # 自动生成的量化对比报告 (MD + JSON)
-└── tests/                                 # 38 项单元与真实板集成回归测试
+│   ├── run_multi_model_eval.py            # 多模型厂商同一任务兼容性自动化评测脚本
+│   └── results/                           # 自动生成的量化对比与多厂商实测报告 (MD + JSON)
+└── tests/                                 # 40 项单元与真实板集成回归测试
 ```
 
 ---
