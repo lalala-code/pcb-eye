@@ -225,6 +225,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             silkscreen_layer=args.silk_layer,
             net_patterns=net_patterns,
             min_split_mm=args.min_split_mm,
+            stitch_radius_mm=args.stitch_radius_mm,
             max_loop_mm=args.max_loop_mm,
             power_net_patterns=power_net_patterns,
             edge_clearance_mm=args.edge_clearance_mm,
@@ -539,6 +540,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated regex patterns for high-speed return-path audit.",
     )
     p_audit.add_argument("--min-split-mm", type=float, default=0.8, help="Min reference split gap to flag (mm).")
+    p_audit.add_argument(
+        "--stitch-radius-mm",
+        type=float,
+        default=2.5,
+        help="Max allowed distance to a return stitching via or bridging capacitor at layer transitions (mm).",
+    )
     p_audit.add_argument("--max-loop-mm", type=float, default=8.0, help="Max allowed decoupling loop length (mm).")
     p_audit.add_argument(
         "--power-net-patterns",

@@ -39,6 +39,7 @@ def run_p0_audit(
     silkscreen_layer: str = "both",
     net_patterns: list[str] | None = None,
     min_split_mm: float = 0.8,
+    stitch_radius_mm: float = 2.5,
     max_loop_mm: float = 8.0,
     power_net_patterns: list[str] | None = None,
     edge_clearance_mm: float = 1.0,
@@ -52,7 +53,10 @@ def run_p0_audit(
             results["silkscreen"] = audit_silkscreen(model, layer=silkscreen_layer)
         elif name == "return_path":
             results["return_path"] = check_return_path(
-                model, net_patterns=net_patterns, min_split_mm=min_split_mm
+                model,
+                net_patterns=net_patterns,
+                min_split_mm=min_split_mm,
+                stitch_radius_mm=stitch_radius_mm,
             )
         elif name == "decoupling":
             results["decoupling"] = check_decoupling_loops(

@@ -25,7 +25,7 @@
       "avg_roi_optical_magnification_x": 3.27,
       "pcb_eye_4l_token_reduction_pct": 99.12,
       "pcb_eye_4l_raw_tokens_est": 1248341,
-      "pcb_eye_4l_compact_tokens_est": 11756
+      "pcb_eye_4l_compact_tokens_est": 11797
     },
     "writeback_guardrail": {
       "real_boards_tested": 3,
@@ -36,8 +36,8 @@
         0
       ]
     },
-    "stress_500comp_total_ms": 1254.9,
-    "stress_500comp_peak_mb": 11.77
+    "stress_500comp_total_ms": 1520.2,
+    "stress_500comp_peak_mb": 12.41
   },
   "real_boards": [
     {
@@ -59,11 +59,11 @@
       "pcb_eye_json_tokens_est": 1600,
       "token_reduction_pct": 95.14,
       "timing_ms": {
-        "parse": 6.9,
-        "ir_build": 34.2,
-        "full_audit": 23.2,
-        "total_audit": 64.3,
-        "diag_render": 37.2
+        "parse": 8.1,
+        "ir_build": 37.0,
+        "full_audit": 24.0,
+        "total_audit": 69.1,
+        "diag_render": 33.3
       },
       "peak_memory_mb": 1.14,
       "findings_by_check": {
@@ -103,24 +103,24 @@
       "raw_lines": 5920,
       "malformed_lines": 0,
       "raw_text_tokens_est": 557001,
-      "pcb_eye_json_tokens_est": 9105,
-      "token_reduction_pct": 98.37,
+      "pcb_eye_json_tokens_est": 8851,
+      "token_reduction_pct": 98.41,
       "timing_ms": {
-        "parse": 103.4,
-        "ir_build": 231.0,
-        "full_audit": 1016.7,
-        "total_audit": 1351.2,
-        "diag_render": 574.0
+        "parse": 89.9,
+        "ir_build": 157.1,
+        "full_audit": 1652.9,
+        "total_audit": 1900.0,
+        "diag_render": 925.7
       },
       "peak_memory_mb": 19.76,
       "findings_by_check": {
         "summary": 0,
         "silkscreen": 2,
         "return_path": 17,
-        "decoupling": 5,
+        "decoupling": 4,
         "edge_congestion": 5
       },
-      "total_findings": 29,
+      "total_findings": 28,
       "full_board_px_per_mm": 16.95,
       "roi_crop_px_per_mm": 42.07,
       "optical_magnification_x": 2.48,
@@ -150,14 +150,14 @@
       "raw_lines": 28631,
       "malformed_lines": 0,
       "raw_text_tokens_est": 1248341,
-      "pcb_eye_json_tokens_est": 10991,
+      "pcb_eye_json_tokens_est": 11032,
       "token_reduction_pct": 99.12,
       "timing_ms": {
-        "parse": 287.2,
-        "ir_build": 1099.6,
-        "full_audit": 1524.3,
-        "total_audit": 2911.1,
-        "diag_render": 605.7
+        "parse": 322.3,
+        "ir_build": 1074.8,
+        "full_audit": 2230.1,
+        "total_audit": 3627.2,
+        "diag_render": 827.8
       },
       "peak_memory_mb": 41.56,
       "findings_by_check": {
@@ -712,13 +712,13 @@
         796
       ],
       "timing_ms": {
-        "parse": 51.8,
-        "ir_build": 370.2,
-        "full_audit": 632.2,
-        "render_1024": 200.7,
-        "total": 1254.9
+        "parse": 50.5,
+        "ir_build": 392.6,
+        "full_audit": 877.7,
+        "render_1024": 199.4,
+        "total": 1520.2
       },
-      "peak_memory_mb": 11.77
+      "peak_memory_mb": 12.41
     },
     "edge_resilience": [
       {
