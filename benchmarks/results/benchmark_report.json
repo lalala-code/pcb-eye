@@ -10,6 +10,7 @@
       "fn": 0
     },
     "recall_pct": 100.0,
+    "fnr_pct": 0.0,
     "precision_pct": 100.0,
     "false_positive_rate_pct": 0.0,
     "f1_pct": 100.0,
@@ -22,9 +23,9 @@
       "inner_or_bottom_occluded_in_top_view": 4,
       "sub_vit_patch_or_occluded_count": 7,
       "avg_roi_optical_magnification_x": 3.54,
-      "pcb_eye_4l_token_reduction_pct": 99.45,
+      "pcb_eye_4l_token_reduction_pct": 99.15,
       "pcb_eye_4l_raw_tokens_est": 1248341,
-      "pcb_eye_4l_compact_tokens_est": 7682
+      "pcb_eye_4l_compact_tokens_est": 11380
     },
     "writeback_guardrail": {
       "real_boards_tested": 3,
@@ -35,8 +36,8 @@
         0
       ]
     },
-    "stress_500comp_total_ms": 1130.3,
-    "stress_500comp_peak_mb": 11.55
+    "stress_500comp_total_ms": 1618.6,
+    "stress_500comp_peak_mb": 11.22
   },
   "real_boards": [
     {
@@ -55,14 +56,14 @@
       "raw_lines": 565,
       "malformed_lines": 0,
       "raw_text_tokens_est": 32940,
-      "pcb_eye_json_tokens_est": 1573,
-      "token_reduction_pct": 95.22,
+      "pcb_eye_json_tokens_est": 1600,
+      "token_reduction_pct": 95.14,
       "timing_ms": {
-        "parse": 12.7,
-        "ir_build": 57.0,
-        "full_audit": 18.6,
-        "total_audit": 88.3,
-        "diag_render": 44.2
+        "parse": 8.3,
+        "ir_build": 38.0,
+        "full_audit": 15.9,
+        "total_audit": 62.2,
+        "diag_render": 49.6
       },
       "peak_memory_mb": 1.14,
       "findings_by_check": {
@@ -102,14 +103,14 @@
       "raw_lines": 5920,
       "malformed_lines": 0,
       "raw_text_tokens_est": 557001,
-      "pcb_eye_json_tokens_est": 8106,
-      "token_reduction_pct": 98.54,
+      "pcb_eye_json_tokens_est": 9133,
+      "token_reduction_pct": 98.36,
       "timing_ms": {
-        "parse": 141.9,
-        "ir_build": 169.2,
-        "full_audit": 254.6,
-        "total_audit": 565.8,
-        "diag_render": 97.1
+        "parse": 126.4,
+        "ir_build": 188.5,
+        "full_audit": 222.1,
+        "total_audit": 536.9,
+        "diag_render": 92.8
       },
       "peak_memory_mb": 19.76,
       "findings_by_check": {
@@ -149,24 +150,24 @@
       "raw_lines": 28631,
       "malformed_lines": 0,
       "raw_text_tokens_est": 1248341,
-      "pcb_eye_json_tokens_est": 6917,
-      "token_reduction_pct": 99.45,
+      "pcb_eye_json_tokens_est": 10615,
+      "token_reduction_pct": 99.15,
       "timing_ms": {
-        "parse": 434.0,
-        "ir_build": 1271.1,
-        "full_audit": 378.2,
-        "total_audit": 2083.3,
-        "diag_render": 166.2
+        "parse": 332.8,
+        "ir_build": 1131.9,
+        "full_audit": 397.2,
+        "total_audit": 1861.9,
+        "diag_render": 201.9
       },
       "peak_memory_mb": 41.56,
       "findings_by_check": {
         "summary": 0,
         "silkscreen": 20,
-        "return_path": 5,
-        "decoupling": 5,
+        "return_path": 17,
+        "decoupling": 6,
         "edge_congestion": 5
       },
-      "total_findings": 35,
+      "total_findings": 48,
       "full_board_px_per_mm": 9.37,
       "roi_crop_px_per_mm": 89.74,
       "optical_magnification_x": 9.58,
@@ -349,6 +350,7 @@
       "detected_positive": true,
       "passed": true,
       "matched_codes": [
+        "RETURN_PATH_REF_PLANE_CHANGE",
         "RETURN_PATH_VOID"
       ],
       "localization_error_mm": 0.0,
@@ -592,13 +594,13 @@
         796
       ],
       "timing_ms": {
-        "parse": 51.9,
-        "ir_build": 378.4,
-        "full_audit": 510.2,
-        "render_1024": 189.8,
-        "total": 1130.3
+        "parse": 116.5,
+        "ir_build": 544.5,
+        "full_audit": 668.0,
+        "render_1024": 289.5,
+        "total": 1618.6
       },
-      "peak_memory_mb": 11.55
+      "peak_memory_mb": 11.22
     },
     "edge_resilience": [
       {

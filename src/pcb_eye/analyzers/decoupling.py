@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import networkx as nx
-from shapely.geometry import GeometryCollection, MultiPolygon, Point, Polygon
+from shapely.geometry import GeometryCollection, MultiPoint, MultiPolygon, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.strtree import STRtree
 
@@ -264,6 +264,37 @@ def _shortest_path_metrics(
     return (best_target, round(phys_len_mm, 3), len(vias_crossed), coords_mm)
 
 
+def _estimate_loop_area_mm2(
+    pwr_coords_mm: list[list[float]], gnd_coords_mm: list[list[float]]
+) -> float:
+    """Estimate enclosed geometric area (mm^2) of the VCC + GND decoupling current loop."""
+    pts: list[tuple[float, float]] = [(p[0], p[1]) for p in pwr_coords_mm]
+    pts.extend((p[0], p[1]) for p in gnd_coords_mm)
+    # Deduplicate consecutive identical points
+    dedup: list[tuple[float, float]] = []
+    for pt in pts:
+        if not dedup or math.hypot(pt[0] - dedup[-1][0], pt[1] - dedup[-1][1]) > 1e-4:
+            dedup.append(pt)
+    if len(dedup) < 3:
+        return 0.0
+    try:
+        poly = Polygon(dedup).buffer(0)
+        area = float(poly.area)
+        if area > 1e-4:
+            return round(area, 3)
+    except ValueError:
+        pass
+    hull = MultiPoint(dedup).convex_hull
+    return round(float(hull.area), 3) if hull.geom_type == "Polygon" else 0.0
+
+
+def _estimate_loop_inductance_nh(
+    total_loop_mm: float, total_vias: int, loop_area_mm2: float
+) -> float:
+    """Engineering estimate of parasitic loop inductance (nH): trace (~0.75 nH/mm) + vias (~0.65 nH/via) + area."""
+    return round(0.75 * total_loop_mm + 0.65 * total_vias + 0.08 * math.sqrt(max(loop_area_mm2, 0.0)), 2)
+
+
 def check_decoupling_loops(
     model: BoardModel,
     *,
@@ -411,6 +442,8 @@ def check_decoupling_loops(
         total_loop_mm = round(pwr_len_mm + gnd_len_mm, 3)
         total_vias = pwr_vias + gnd_vias
         detour_ratio = round(pwr_len_mm / max(euclid_mm, 0.25), 2)
+        loop_area_mm2 = _estimate_loop_area_mm2(pwr_coords, gnd_coords)
+        est_inductance_nh = _estimate_loop_inductance_nh(total_loop_mm, total_vias, loop_area_mm2)
 
         entry = {
             "ic_refdes": ic.refdes,
@@ -421,8 +454,15 @@ def check_decoupling_loops(
             "power_path_mm": pwr_len_mm,
             "gnd_path_mm": gnd_len_mm,
             "total_loop_mm": total_loop_mm,
+            "loop_area_mm2": loop_area_mm2,
+            "estimated_inductance_nh": est_inductance_nh,
             "via_count": total_vias,
             "detour_ratio": detour_ratio,
+            "cap_center_mm": {
+                "x": round(mil_to_mm(nearest_cap.power_pad.center_mil[0]), 3),
+                "y": round(mil_to_mm(nearest_cap.power_pad.center_mil[1]), 3),
+            },
+            "cap_bounds_mil": list(nearest_cap.comp.bbox.bounds) if nearest_cap.comp.bbox is not None else list(nearest_cap.power_pad.geom.bounds),
         }
         measurements.append(entry)
 
@@ -441,8 +481,15 @@ def check_decoupling_loops(
 
             summary_txt = (
                 f"IC {pin_label} ({rail}) -> {nearest_cap.comp.refdes}: true routed loop is "
-                f"{total_loop_mm:.2f} mm (pwr={pwr_len_mm:.2f} mm + gnd={gnd_len_mm:.2f} mm, "
-                f"vias={total_vias}, straight-line={euclid_mm:.2f} mm, limit={max_loop_mm:.1f} mm)."
+                f"{total_loop_mm:.2f} mm (~{est_inductance_nh:.1f} nH, area={loop_area_mm2:.2f} mm^2; "
+                f"pwr={pwr_len_mm:.2f} mm + gnd={gnd_len_mm:.2f} mm, vias={total_vias}, "
+                f"straight-line={euclid_mm:.2f} mm, limit={max_loop_mm:.1f} mm)."
+            )
+            fix_hint = (
+                f"Reroute direct short '{rail}' trace from {pin_label} directly to {nearest_cap.comp.refdes}.{nearest_cap.power_pad.pad_num} "
+                f"and drop a local GND via adjacent to {nearest_cap.comp.refdes}.{nearest_cap.gnd_pad.pad_num}."
+                if is_fake_close
+                else f"Move {nearest_cap.comp.refdes} (or add a dedicated 100nF MLCC) within 2mm of {pin_label} with a direct GND via."
             )
             finding = Finding(
                 finding_id="",
@@ -461,11 +508,15 @@ def check_decoupling_loops(
                     "power_net": rail,
                     "gnd_net": nearest_cap.gnd_net,
                     "cap_refdes": nearest_cap.comp.refdes,
+                    "cap_power_pad_num": nearest_cap.power_pad.pad_num,
+                    "cap_gnd_pad_num": nearest_cap.gnd_pad.pad_num,
                 },
                 metrics={
                     "total_loop_mm": total_loop_mm,
                     "power_path_mm": pwr_len_mm,
                     "gnd_path_mm": gnd_len_mm,
+                    "loop_area_mm2": loop_area_mm2,
+                    "estimated_inductance_nh": est_inductance_nh,
                     "euclidean_mm": euclid_mm,
                     "detour_ratio": detour_ratio,
                     "power_vias": pwr_vias,
@@ -474,9 +525,51 @@ def check_decoupling_loops(
                     "max_loop_mm": max_loop_mm,
                     "power_path_coords_mm": pwr_coords,
                     "gnd_path_coords_mm": gnd_coords,
+                    "fix_hint": fix_hint,
                 },
             )
             raw_findings.append((sev_rank[sev], -total_loop_mm, finding))
+
+    # 4. Shared decoupling capacitor detection (multiple distinct ICs sharing a single bypass cap)
+    cap_usage: dict[str, list[dict[str, Any]]] = {}
+    for m in measurements:
+        cap_usage.setdefault(m["nearest_cap"], []).append(m)
+
+    shared_cap_count = 0
+    for cap_ref, users in sorted(cap_usage.items()):
+        distinct_ics = sorted({u["ic_refdes"] for u in users})
+        shared_pins = sorted({f"{u['ic_refdes']}.{u['ic_pad_num']}" for u in users})
+        for u in users:
+            u["shared_with_pins"] = [p for p in shared_pins if p != f"{u['ic_refdes']}.{u['ic_pad_num']}"]
+        if len(distinct_ics) >= 2:
+            shared_cap_count += 1
+            sample = users[0]
+            b_mil = sample["cap_bounds_mil"]
+            finding = Finding(
+                finding_id="",
+                category="decoupling",
+                severity="warning",
+                code="DECOUPLING_SHARED_CAP",
+                layer="Top",
+                summary=(
+                    f"Decoupling capacitor {cap_ref} ({sample['power_net']}) is shared across "
+                    f"{len(distinct_ics)} distinct ICs ({', '.join(shared_pins)}), risking coupled switching noise."
+                ),
+                location_mm=sample["cap_center_mm"],
+                roi_mm=make_roi_mm_from_bounds_mil((b_mil[0], b_mil[1], b_mil[2], b_mil[3]), pad_mm=5.0, min_span_mm=12.0),
+                entities={
+                    "cap_refdes": cap_ref,
+                    "power_net": sample["power_net"],
+                    "shared_ics": distinct_ics,
+                    "shared_pins": shared_pins,
+                },
+                metrics={
+                    "shared_ic_count": len(distinct_ics),
+                    "shared_pin_count": len(shared_pins),
+                    "fix_hint": f"Add dedicated local 100nF decoupling capacitors near each IC ({', '.join(distinct_ics)}) instead of sharing {cap_ref}.",
+                },
+            )
+            raw_findings.append((sev_rank["warning"], -float(len(distinct_ics)), finding))
 
     raw_findings.sort(key=lambda item: (item[0], item[1], item[2].summary))
     findings: list[Finding] = []
@@ -485,18 +578,25 @@ def check_decoupling_loops(
         findings.append(f)
 
     measurements.sort(key=lambda m: m["total_loop_mm"], reverse=True)
+    # Strip internal geometry helper keys before exporting JSON
+    clean_measurements = [
+        {k: v for k, v in m.items() if k not in {"cap_center_mm", "cap_bounds_mil"}}
+        for m in measurements
+    ]
     summary = {
         "max_loop_mm": max_loop_mm,
         "decoupling_cap_count": len(all_caps),
         "power_rails_with_caps": sorted(caps_by_rail.keys()),
         "audited_ic_power_pins": len(ic_targets),
+        "shared_cap_count": shared_cap_count,
         "violation_count": len(findings),
-        "worst_loop_mm": measurements[0]["total_loop_mm"] if measurements else None,
+        "worst_loop_mm": clean_measurements[0]["total_loop_mm"] if clean_measurements else None,
+        "worst_inductance_nh": max((m["estimated_inductance_nh"] for m in clean_measurements), default=None),
     }
     return AnalyzerResult(
         analyzer="check_decoupling_loops",
         board_path=model.source_path,
         summary=summary,
         findings=findings,
-        extra={"all_measurements": measurements},
+        extra={"all_measurements": clean_measurements},
     )

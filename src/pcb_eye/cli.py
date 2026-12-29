@@ -16,7 +16,14 @@ from pcb_eye.analyzers import (
     run_p0_audit,
     write_audit_outputs,
 )
-from pcb_eye.bridge import format_doctor_text, run_doctor, run_lceda_drc, validate_source_file
+from pcb_eye.bridge import (
+    SUPPORTED_MCP_CLIENTS,
+    format_doctor_text,
+    generate_mcp_setup,
+    run_doctor,
+    run_lceda_drc,
+    validate_source_file,
+)
 from pcb_eye.fixers import fix_silkscreen, rollback_latest_snapshot
 from pcb_eye.geometry import build_board_model
 from pcb_eye.parser import discover_project, inspect_project, parse_epcb2
@@ -315,6 +322,14 @@ def _cmd_fix_silkscreen(args: argparse.Namespace) -> int:
         )
         if res.get("backup_snapshot"):
             print(f"  backup: {res['backup_snapshot']}")
+        if res.get("full_audit_diff"):
+            fad = res["full_audit_diff"]
+            reg_txt = "REGRESSION_DETECTED" if fad.get("non_silkscreen_regression") else "ZERO_REGRESSION"
+            print(
+                f"  board-diff: {reg_txt} (total={fad['total_before']}->{fad['total_after']}, "
+                f"ret={fad['return_path']['delta']:+d}, dec={fad['decoupling']['delta']:+d}, "
+                f"edge={fad['edge_congestion']['delta']:+d})"
+            )
         if res.get("drc_verification"):
             dv = res["drc_verification"]
             drc_txt = "PASSED" if dv.get("passed") else "ROLLED_BACK"
@@ -434,6 +449,32 @@ def _cmd_drc(args: argparse.Namespace) -> int:
         for v in res.get("violations", [])[:10]:
             print(f"    * [{v.get('errorType')}] {v.get('ruleName')}: {v.get('explanation')}")
     return 0 if res.get("total_violations", 0) == 0 and res.get("failed_items", 0) == 0 else 1
+
+
+def _cmd_setup_mcp(args: argparse.Namespace) -> int:
+    try:
+        res = generate_mcp_setup(
+            args.client,
+            config_path=args.config,
+            write=args.write,
+        )
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(f"pcb-eye setup-mcp [{res['client']}]")
+        if res.get("target_path"):
+            action = "WROTE" if res.get("written") else "DRY-RUN (pass --write to save)"
+            print(f"  target : {res['target_path']} [{action}]")
+        if res.get("command"):
+            print(f"  command: {res['command']}")
+        if res.get("snippet"):
+            print(res["snippet"])
+        print(f"  skill  : {res['skill_path']}")
+    return 0
 
 
 def _cmd_mcp(_args: argparse.Namespace) -> int:
@@ -615,6 +656,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_drc.add_argument("--json", action="store_true", help="Output raw DRC JSON.")
     p_drc.set_defaults(handler=_cmd_drc)
 
+    p_setup = sub.add_parser(
+        "setup-mcp",
+        help="Generate or write MCP client registration config for Cursor, Claude Code, Codex, or standard JSON.",
+    )
+    p_setup.add_argument(
+        "--client",
+        choices=list(SUPPORTED_MCP_CLIENTS),
+        default="json",
+        help="Target MCP client format.",
+    )
+    p_setup.add_argument("--config", default=None, help="Optional custom config file path to merge into.")
+    p_setup.add_argument("--write", action="store_true", help="Write/merge config directly into target file.")
+    p_setup.add_argument("--json", action="store_true", help="Output result as JSON.")
+    p_setup.set_defaults(handler=_cmd_setup_mcp)
+
     p_mcp = sub.add_parser("mcp", help="Run the pcb-eye FastMCP server over stdio.")
     p_mcp.set_defaults(handler=_cmd_mcp)
 
@@ -637,3 +693,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.handler(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

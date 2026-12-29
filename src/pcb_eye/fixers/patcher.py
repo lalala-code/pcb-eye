@@ -143,10 +143,14 @@ def validate_patch_differential(
     lceda_exe = None if use_node_script else find_lceda_pro_executable()
 
     if use_node_script and script is not None:
+        validator_engine = "validate-source.js"
         validator_label = str(script)
-        before = validate_source_text(original_text, doc_type="PCB", validator_path=script)
-        after = validate_source_text(patched_text, doc_type="PCB", validator_path=script)
+        # Do not force `--doc PCB` on multi-section `.epcb2` streams (avoids spurious
+        # `EXPECTED_DOC_TYPE_MISMATCH` warnings on embedded FOOTPRINT/SYMBOL/FONT sections).
+        before = validate_source_text(original_text, doc_type=None, validator_path=script)
+        after = validate_source_text(patched_text, doc_type=None, validator_path=script)
     elif lceda_exe is not None:
+        validator_engine = "lceda-pro format validate"
         validator_label = f"{lceda_exe} format validate"
         with tempfile.TemporaryDirectory(prefix="pcb_eye_lceda_val_") as td:
             f_before = Path(td) / "before.epcb2"
@@ -167,9 +171,24 @@ def validate_patch_differential(
             "note": reason,
         }
 
-    before_err = int(before.get("summary", {}).get("error", 0))
-    after_err = int(after.get("summary", {}).get("error", 0))
+    before_summary = before.get("summary", {})
+    after_summary = after.get("summary", {})
+    before_err = int(before_summary.get("error", 0))
+    after_err = int(after_summary.get("error", 0))
+    before_warn = int(before_summary.get("warning", 0))
+    after_warn = int(after_summary.get("warning", 0))
     inserted_set = set(inserted_line_numbers)
+
+    def _error_counts_by_code(result: dict[str, Any]) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for prob in result.get("problems", []):
+            if prob.get("severity") == "error":
+                code = str(prob.get("code") or "UNKNOWN")
+                counts[code] = counts.get(code, 0) + 1
+        return counts
+
+    before_err_by_code = _error_counts_by_code(before)
+    after_err_by_code = _error_counts_by_code(after)
 
     inserted_errors = [
         prob
@@ -179,13 +198,30 @@ def validate_patch_differential(
     new_error_delta = after_err - before_err
     passed = (new_error_delta <= 0) and (len(inserted_errors) == 0)
 
+    # Distinguish legacy schema-version drift from true structural/patch defects
+    compat_codes = {"SCHEMA_TYPE", "SCHEMA_MIN", "SCHEMA_PATTERN", "SCHEMA_ENUM"}
+    legacy_compat_count = sum(v for k, v in after_err_by_code.items() if k in compat_codes)
+    legacy_required_count = after_err_by_code.get("SCHEMA_REQUIRED", 0)
+    legacy_other_count = max(after_err - legacy_compat_count - legacy_required_count - len(inserted_errors), 0)
+
     return {
         "validator_available": True,
+        "validator_engine": validator_engine,
         "validator_path": validator_label,
         "passed": passed,
         "before_errors": before_err,
         "after_errors": after_err,
+        "before_warnings": before_warn,
+        "after_warnings": after_warn,
         "new_error_delta": new_error_delta,
+        "before_errors_by_code": before_err_by_code,
+        "after_errors_by_code": after_err_by_code,
+        "error_attribution": {
+            "inserted_by_pcb_eye": len(inserted_errors),
+            "legacy_schema_compat": legacy_compat_count,
+            "legacy_missing_required": legacy_required_count,
+            "legacy_other": legacy_other_count,
+        },
         "inserted_line_errors": inserted_errors,
         "after_ok_strict": bool(after.get("ok", False)),
     }

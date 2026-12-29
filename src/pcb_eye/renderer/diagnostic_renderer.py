@@ -114,7 +114,7 @@ def _make_mapper_for_roi(
     span_x = max(max_x - min_x, 20.0)
     span_y = max(max_y - min_y, 20.0)
 
-    pad_left, pad_right, pad_top, pad_bottom = 64, 24, 44, 54
+    pad_left, pad_right, pad_top, pad_bottom = 64, 24, 44, 72
     avail_w = max(size_px - pad_left - pad_right, 256)
     avail_h = max(size_px - pad_top - pad_bottom, 256)
     scale = min(avail_w / span_x, avail_h / span_y)
@@ -140,7 +140,7 @@ def _clip_to_plot_frame(canvas: Image.Image, mapper: WorldToCanvas) -> None:
     x0 = mapper.pad_left
     y0 = mapper.pad_top
     x1 = mapper.width_px - 24
-    y1 = mapper.height_px - 54
+    y1 = mapper.height_px - 72
     draw.rectangle([0, 0, mapper.width_px, y0 - 1], fill=_DIAG_BG)
     draw.rectangle([0, y1 + 1, mapper.width_px, mapper.height_px], fill=_DIAG_BG)
     draw.rectangle([0, 0, x0 - 1, mapper.height_px], fill=_DIAG_BG)
@@ -155,6 +155,7 @@ def _draw_diag_chrome(
     legend_items: list[tuple[tuple[int, int, int, int], str]],
     *,
     draw_grid: bool = True,
+    action_hint: str | None = None,
 ) -> None:
     draw = ImageDraw.Draw(canvas)
     font_hdr = _load_font(14)
@@ -196,7 +197,7 @@ def _draw_diag_chrome(
 
     # Color-coded legend bar along the bottom for zero-shot VLM clarity
     lx = float(mapper.pad_left)
-    ly = float(mapper.height_px - 22)
+    ly = float(mapper.height_px - 42)
     for swatch_color, label in legend_items:
         rgb = (swatch_color[0], swatch_color[1], swatch_color[2], 255)
         draw.rectangle([lx, ly + 1, lx + 12, ly + 13], fill=rgb, outline=(220, 228, 240, 255))
@@ -204,6 +205,20 @@ def _draw_diag_chrome(
         lx += 28 + len(label) * 6.8
         if lx > mapper.width_px - 80:
             break
+
+    # Actionable engineering fix hint bar along the very bottom
+    if action_hint:
+        hint_txt = f"Fix Hint: {action_hint}"
+        font_hint = _load_font(11, hint_txt)
+        max_w = max(mapper.width_px - mapper.pad_left - 24, 180)
+        while len(hint_txt) > 24 and draw.textlength(hint_txt, font=font_hint) > max_w:
+            hint_txt = hint_txt[:-4] + "..."
+        draw.text(
+            (mapper.pad_left, mapper.height_px - 22),
+            hint_txt,
+            fill=(255, 224, 118, 255),
+            font=font_hint,
+        )
 
 
 def _draw_som_badge(
@@ -223,7 +238,7 @@ def _draw_som_badge(
     ang = math.radians(angles[offset_idx % len(angles)])
     dist = 28.0 + (offset_idx // len(angles)) * 18.0
     bx = min(max(tx + math.cos(ang) * dist, mapper.pad_left + 18), mapper.width_px - 36)
-    by = min(max(ty + math.sin(ang) * dist, mapper.pad_top + 18), mapper.height_px - 62)
+    by = min(max(ty + math.sin(ang) * dist, mapper.pad_top + 18), mapper.height_px - 86)
 
     bg = _BADGE_BG_ERR if severity == "error" else (_BADGE_BG_WARN if severity == "warning" else _BADGE_BG_INFO)
     # Target crosshair dot + leader line
@@ -506,6 +521,11 @@ def _render_silkscreen_audit(
     if model.board_outline is not None:
         _draw_outline_geoms(draw, [model.board_outline], _DIAG_OUTLINE, mapper, width=2)
 
+    silk_hint = (
+        f"Run 'pcb-eye fix-silkscreen --dry-run' to relocate {len(visible_findings)} colliding silkscreen text(s) into verified free space."
+        if visible_findings
+        else "No silkscreen collisions in ROI."
+    )
     _clip_to_plot_frame(canvas, mapper)
     _draw_diag_chrome(
         canvas,
@@ -519,6 +539,7 @@ def _render_silkscreen_audit(
             (_SILK_BAD_RED_EDGE, "Colliding Silkscreen"),
         ],
         draw_grid=False,
+        action_hint=silk_hint,
     )
     draw = ImageDraw.Draw(canvas)
 
@@ -616,6 +637,15 @@ def _render_return_path_audit(
     if ctx_pads:
         _draw_filled_geoms_with_holes(canvas, ctx_pads, _RET_CONTEXT_GRAY, mapper)
 
+    # 2b. Subtle component refdes context in ROI so engineers/VLMs can orient immediately
+    draw_ctx = ImageDraw.Draw(canvas)
+    for comp in model.components:
+        if comp.bbox is None or not comp.refdes or not comp.bbox.intersects(roi_box):
+            continue
+        _draw_outline_geoms(draw_ctx, [comp.bbox], (130, 145, 165, 95), mapper, width=1)
+        cx, cy = mapper.to_px(comp.bbox.centroid.x, comp.bbox.centroid.y)
+        draw_ctx.text((cx - 8, cy - 5), comp.refdes, fill=(185, 200, 218, 175), font=_load_font(10, comp.refdes))
+
     # 3. Target high-speed traces in blazing red
     hs_tracks = [
         t.geom
@@ -634,7 +664,8 @@ def _render_return_path_audit(
         vr = max(via.via_diameter_mil * 0.5 * mapper.scale_px_per_mil, 3.0)
         draw.ellipse([vx - vr, vy - vr, vx + vr, vy + vr], outline=(220, 232, 245, 190), width=1)
 
-    # 5. Bright yellow hatched split overlays + Set-of-Mark badges
+    # 5. Bright yellow hatched split overlays + transition-via halos (clipped to plot frame)
+    badge_specs: list[tuple[tuple[float, float], int, str, str]] = []
     markers: list[dict[str, Any]] = []
     for idx, f in enumerate(visible_findings, start=1):
         coords_mm = f.metrics.get("split_coords_mm") or []
@@ -643,9 +674,21 @@ def _render_return_path_audit(
             _draw_hatched_split_polyline(draw, pts_px, _RET_SPLIT_YELLOW, width=5)
 
         px = mapper.to_px(mm_to_mil(f.location_mm["x"]), mm_to_mil(f.location_mm["y"]))
-        split_mm = f.metrics.get("split_length_mm")
-        tag = f"{f.entities.get('net_name', '')} {split_mm:.2f}mm" if isinstance(split_mm, (int, float)) else f.finding_id
-        _draw_som_badge(draw, px, idx, f.severity, mapper, tag_text=tag, offset_idx=idx - 1)
+        if f.code in {"RETURN_PATH_REF_PLANE_CHANGE", "RETURN_PATH_MISSING_STITCH_VIA"}:
+            # Highlight un-stitched transition via with a concentric bright yellow/magenta target ring
+            draw.ellipse([px[0] - 11, px[1] - 11, px[0] + 11, px[1] + 11], outline=_RET_SPLIT_YELLOW, width=3)
+            draw.ellipse([px[0] - 16, px[1] - 16, px[0] + 16, px[1] + 16], outline=_PWR_PATH_MAGENTA, width=2)
+            net_lbl = str(f.entities.get("net_name", ""))
+            if f.code == "RETURN_PATH_REF_PLANE_CHANGE":
+                s_nets = f.entities.get("start_ref_nets") or ["?"]
+                e_nets = f.entities.get("end_ref_nets") or ["?"]
+                tag = f"{net_lbl} {s_nets[0]}->{e_nets[0]}"
+            else:
+                tag = f"{net_lbl} no-stitch"
+        else:
+            split_mm = f.metrics.get("split_length_mm")
+            tag = f"{f.entities.get('net_name', '')} {split_mm:.2f}mm" if isinstance(split_mm, (int, float)) else f.finding_id
+        badge_specs.append((px, idx, f.severity, tag))
         markers.append(
             {
                 "marker": f"#{idx}",
@@ -660,6 +703,7 @@ def _render_return_path_audit(
     if model.board_outline is not None:
         _draw_outline_geoms(draw, [model.board_outline], _DIAG_OUTLINE, mapper, width=2)
 
+    ret_hint = str(visible_findings[0].metrics.get("fix_hint", "")) if visible_findings else None
     _clip_to_plot_frame(canvas, mapper)
     _draw_diag_chrome(
         canvas,
@@ -669,10 +713,14 @@ def _render_return_path_audit(
         [
             (_RET_REF_CYAN, f"Ref Plane ({layer_name(ref_layer)})"),
             (_RET_TRACE_RED, f"High-Speed Net ({layer_name(sig_layer)})"),
-            (_RET_SPLIT_YELLOW, "Split / Void Crossing"),
+            (_RET_SPLIT_YELLOW, "Split / Plane Switch"),
         ],
         draw_grid=False,
+        action_hint=ret_hint,
     )
+    draw = ImageDraw.Draw(canvas)
+    for px, idx, sev, tag in badge_specs:
+        _draw_som_badge(draw, px, idx, sev, mapper, tag_text=tag, offset_idx=idx - 1)
 
     return DiagnosticRenderResult(
         image=canvas,
@@ -759,7 +807,27 @@ def _render_power_loop_audit(
             cx, cy = mapper.to_px(comp.bbox.centroid.x, comp.bbox.centroid.y)
             draw.text((cx - 8, cy - 6), comp.refdes, fill=_PWR_CAP_GREEN, font=font_lbl)
 
+    # 2b. Label exact IC power pins and decoupling capacitor pad numbers (e.g. U1.42, C7.1)
+    font_pin = _load_font(10)
+    target_ic_pins = {
+        (str(f.entities.get("ic_refdes", "")), str(f.entities.get("ic_pad_num", "")))
+        for f in visible_findings
+    }
+    for pad in model.pads:
+        if not pad.geom.intersects(roi_box):
+            continue
+        if (pad.refdes, pad.pad_num) in target_ic_pins:
+            px, py = mapper.to_px(pad.center_mil[0], pad.center_mil[1])
+            lbl = f"{pad.refdes}.{pad.pad_num}"
+            tw = draw.textlength(lbl, font=font_pin)
+            draw.rectangle([px - tw / 2 - 2, py - 14, px + tw / 2 + 2, py - 2], fill=(16, 18, 24, 215))
+            draw.text((px - tw / 2, py - 13), lbl, fill=(255, 224, 150, 255), font=font_pin)
+        elif pad.refdes in cap_refdes_set and pad.pad_num:
+            px, py = mapper.to_px(pad.center_mil[0], pad.center_mil[1])
+            draw.text((px - 3, py - 5), pad.pad_num, fill=(10, 24, 14, 255), font=font_pin)
+
     # 3. Draw actual shortest routed power path (thick magenta) & GND return path (dashed cyan)
+    badge_specs: list[tuple[tuple[float, float], int, str, str]] = []
     markers: list[dict[str, Any]] = []
     for idx, f in enumerate(visible_findings, start=1):
         pwr_pts = [mapper.to_px(mm_to_mil(pt[0]), mm_to_mil(pt[1])) for pt in f.metrics.get("power_path_coords_mm", [])]
@@ -773,10 +841,20 @@ def _render_power_loop_audit(
 
         px = mapper.to_px(mm_to_mil(f.location_mm["x"]), mm_to_mil(f.location_mm["y"]))
         loop_mm = f.metrics.get("total_loop_mm")
+        est_nh = f.metrics.get("estimated_inductance_nh")
         ic_r = f.entities.get("ic_refdes", "")
+        ic_p = f.entities.get("ic_pad_num", "")
         cap_r = f.entities.get("cap_refdes", "")
-        tag = f"{ic_r}->{cap_r} {loop_mm:.1f}mm" if isinstance(loop_mm, (int, float)) else f.finding_id
-        _draw_som_badge(draw, px, idx, f.severity, mapper, tag_text=tag, offset_idx=idx - 1)
+        pin_id = f"{ic_r}.{ic_p}" if ic_p else ic_r
+        if isinstance(loop_mm, (int, float)) and isinstance(est_nh, (int, float)):
+            tag = f"{pin_id}->{cap_r} {loop_mm:.1f}mm (~{est_nh:.1f}nH)"
+        elif isinstance(loop_mm, (int, float)):
+            tag = f"{pin_id}->{cap_r} {loop_mm:.1f}mm"
+        elif f.code == "DECOUPLING_SHARED_CAP":
+            tag = f"{cap_r} shared ({f.metrics.get('shared_ic_count', 2)} ICs)"
+        else:
+            tag = f.finding_id
+        badge_specs.append((px, idx, f.severity, tag))
         markers.append(
             {
                 "marker": f"#{idx}",
@@ -791,6 +869,7 @@ def _render_power_loop_audit(
     if model.board_outline is not None:
         _draw_outline_geoms(draw, [model.board_outline], _DIAG_OUTLINE, mapper, width=2)
 
+    pwr_hint = str(visible_findings[0].metrics.get("fix_hint", "")) if visible_findings else None
     _clip_to_plot_frame(canvas, mapper)
     _draw_diag_chrome(
         canvas,
@@ -804,7 +883,11 @@ def _render_power_loop_audit(
             (_PWR_GND_CYAN, "GND Return Path"),
         ],
         draw_grid=False,
+        action_hint=pwr_hint,
     )
+    draw = ImageDraw.Draw(canvas)
+    for px, idx, sev, tag in badge_specs:
+        _draw_som_badge(draw, px, idx, sev, mapper, tag_text=tag, offset_idx=idx - 1)
 
     return DiagnosticRenderResult(
         image=canvas,
@@ -943,6 +1026,7 @@ def _render_congestion_map(
             continue
         chosen.append((val, r, c))
 
+    badge_specs: list[tuple[tuple[float, float], int, str, str]] = []
     markers: list[dict[str, Any]] = []
     for idx, (val, r, c) in enumerate(chosen, start=1):
         wx0 = bx0 + c * cell_mil
@@ -956,15 +1040,7 @@ def _render_congestion_map(
 
         ratio = val / max_score
         sev = "error" if ratio >= 0.8 else "warning"
-        _draw_som_badge(
-            draw,
-            mapper.to_px(cx_mil, cy_mil),
-            idx,
-            sev,
-            mapper,
-            tag_text=f"score={val:.1f}",
-            offset_idx=idx - 1,
-        )
+        badge_specs.append((mapper.to_px(cx_mil, cy_mil), idx, sev, f"score={val:.1f}"))
         markers.append(
             {
                 "marker": f"#{idx}",
@@ -976,6 +1052,30 @@ def _render_congestion_map(
                 "normalized_score": round(ratio, 3),
             }
         )
+
+    cong_hint = (
+        f"Inspect top congestion hotspot #1 ({markers[0]['location_mm']['x']}, {markers[0]['location_mm']['y']}) mm "
+        f"with 'pcb-eye query' to fan out tracks or adjust placement."
+        if markers
+        else None
+    )
+    _clip_to_plot_frame(canvas, mapper)
+    _draw_diag_chrome(
+        canvas,
+        mapper,
+        model.title,
+        "congestion_map",
+        [
+            ((36, 175, 235, 255), "Low Density"),
+            ((255, 230, 40, 255), "Medium Density"),
+            ((255, 48, 36, 255), "Congestion Hotspot"),
+        ],
+        draw_grid=False,
+        action_hint=cong_hint,
+    )
+    draw = ImageDraw.Draw(canvas)
+    for px, idx, sev, tag in badge_specs:
+        _draw_som_badge(draw, px, idx, sev, mapper, tag_text=tag, offset_idx=idx - 1)
 
     return DiagnosticRenderResult(
         image=canvas,

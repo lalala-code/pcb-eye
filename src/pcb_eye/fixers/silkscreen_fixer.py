@@ -10,6 +10,7 @@ from typing import Any
 
 from shapely.geometry import Polygon
 
+from pcb_eye.analyzers.runner import ALL_CHECKS, run_p0_audit
 from pcb_eye.analyzers.silkscreen import audit_silkscreen
 from pcb_eye.bridge.lceda_cli import run_lceda_drc
 from pcb_eye.fixers.patcher import (
@@ -377,9 +378,29 @@ def fix_silkscreen(
     patched_text, inserted_lines = append_pcb_records(original_text, updates)
     token = sha256_text(patched_text)[:12]
 
-    # Re-parse patched text in memory to measure exact post-fix conflict count!
+    # Re-parse patched text in memory to measure exact post-fix conflict count & full-board risk diff!
     model_after = build_board_model(parse_epcb2_text(patched_text, path=pcb_path))
     audit_after = audit_silkscreen(model_after, layer=layer)
+
+    full_before = run_p0_audit(model_before, checks=ALL_CHECKS, silkscreen_layer="both")
+    full_after = run_p0_audit(model_after, checks=ALL_CHECKS, silkscreen_layer="both")
+    per_check_diff: dict[str, dict[str, int]] = {}
+    non_silk_regression = False
+    for chk in ALL_CHECKS:
+        b_cnt = int(full_before["results"][chk]["finding_count"])
+        a_cnt = int(full_after["results"][chk]["finding_count"])
+        d_cnt = a_cnt - b_cnt
+        per_check_diff[chk] = {"before": b_cnt, "after": a_cnt, "delta": d_cnt}
+        if chk != "silkscreen" and d_cnt > 0:
+            non_silk_regression = True
+
+    full_audit_diff: dict[str, Any] = {
+        **per_check_diff,
+        "total_before": int(full_before["total_findings"]),
+        "total_after": int(full_after["total_findings"]),
+        "total_delta": int(full_after["total_findings"]) - int(full_before["total_findings"]),
+        "non_silkscreen_regression": non_silk_regression,
+    }
 
     # Official differential validation BEFORE touching disk
     validation = validate_patch_differential(
@@ -423,13 +444,15 @@ def fix_silkscreen(
         "moved_count": len(plans),
         "skipped_large_count": len(skipped_large),
         "validation": validation,
+        "full_audit_diff": full_audit_diff,
         "diff_image": saved_diff_path,
         "moves": [p.to_dict() for p in plans],
         "skipped_large": skipped_large,
     }
 
     if mode == "dry_run":
-        result["status"] = "dry_run_ready" if validation["passed"] else "validation_failed"
+        ok_dry = validation["passed"] and not non_silk_regression
+        result["status"] = "dry_run_ready" if ok_dry else "validation_failed"
         return result
 
     # Apply mode guardrails
@@ -439,6 +462,9 @@ def fix_silkscreen(
         )
     if not validation["passed"]:
         result["status"] = "blocked_by_validator"
+        return result
+    if non_silk_regression:
+        result["status"] = "blocked_by_regression"
         return result
     if not plans:
         result["status"] = "no_changes_needed"

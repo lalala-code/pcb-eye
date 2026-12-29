@@ -1,0 +1,143 @@
+"""Automated MCP client configuration generator & writer (`pcb-eye setup-mcp`)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+SUPPORTED_MCP_CLIENTS: tuple[str, ...] = ("cursor", "claude-code", "codex", "json")
+
+
+def _detect_repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+def _default_cursor_config_path() -> Path:
+    return Path.cwd() / ".cursor" / "mcp.json"
+
+
+def _default_codex_config_path() -> Path:
+    return Path.home() / ".codex" / "config.toml"
+
+
+def build_mcp_server_entry(repo_root: Path | None = None) -> dict[str, Any]:
+    """Build portable stdio MCP entry for `pcb-eye` using `uv` (or current Python fallback)."""
+    root = (repo_root or _detect_repo_root()).resolve()
+    root_posix = root.as_posix()
+    uv_bin = shutil.which("uv")
+    if uv_bin:
+        return {
+            "command": "uv",
+            "args": ["--directory", root_posix, "run", "pcb-eye", "mcp"],
+        }
+    return {
+        "command": "pcb-eye",
+        "args": ["mcp"],
+    }
+
+
+def generate_mcp_setup(
+    client: str = "json",
+    *,
+    repo_root: Path | None = None,
+    config_path: str | Path | None = None,
+    write: bool = False,
+) -> dict[str, Any]:
+    """Generate (and optionally write) MCP client configuration for Cursor, Claude Code, Codex, or raw JSON."""
+    norm = client.strip().lower()
+    if norm not in SUPPORTED_MCP_CLIENTS:
+        raise ValueError(f"Unsupported client '{client}'. Expected one of {SUPPORTED_MCP_CLIENTS}.")
+
+    root = (repo_root or _detect_repo_root()).resolve()
+    entry = build_mcp_server_entry(root)
+    uv_available = shutil.which("uv") is not None
+
+    if norm == "claude-code":
+        cmd = (
+            f"claude mcp add pcb-eye -- uv --directory {root.as_posix()} run pcb-eye mcp"
+            if uv_available
+            else "claude mcp add pcb-eye -- pcb-eye mcp"
+        )
+        return {
+            "client": norm,
+            "mode": "command",
+            "written": False,
+            "command": cmd,
+            "entry": entry,
+            "skill_path": (root / "skills" / "pcb-visual-review" / "SKILL.md").as_posix(),
+            "note": "Run the command above in your shell to register `pcb-eye` into Claude Code.",
+        }
+
+    if norm == "codex":
+        target = Path(config_path).expanduser().resolve() if config_path else _default_codex_config_path()
+        args_toml = ", ".join(json.dumps(a) for a in entry["args"])
+        toml_block = (
+            "\n[mcp_servers.pcb-eye]\n"
+            f'command = {json.dumps(entry["command"])}\n'
+            f"args = [{args_toml}]\n"
+        )
+        written = False
+        if write:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            existing = target.read_text(encoding="utf-8") if target.is_file() else ""
+            if "[mcp_servers.pcb-eye]" not in existing:
+                sep = "" if (not existing or existing.endswith("\n")) else "\n"
+                target.write_text(existing + sep + toml_block.lstrip("\n"), encoding="utf-8")
+                written = True
+        return {
+            "client": norm,
+            "mode": "toml",
+            "target_path": str(target),
+            "written": written,
+            "snippet": toml_block.strip(),
+            "entry": entry,
+            "skill_path": (root / "skills" / "pcb-visual-review" / "SKILL.md").as_posix(),
+        }
+
+    # Cursor or standard `mcpServers` JSON
+    json_payload: dict[str, Any] = {"mcpServers": {"pcb-eye": entry}}
+    if norm == "json":
+        return {
+            "client": norm,
+            "mode": "json",
+            "written": False,
+            "config": json_payload,
+            "snippet": json.dumps(json_payload, indent=2, ensure_ascii=False),
+            "entry": entry,
+            "skill_path": (root / "skills" / "pcb-visual-review" / "SKILL.md").as_posix(),
+        }
+
+    # Cursor `.cursor/mcp.json` safe merge
+    target = Path(config_path).expanduser().resolve() if config_path else _default_cursor_config_path()
+    merged: dict[str, Any] = {}
+    if target.is_file():
+        try:
+            loaded = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                merged = loaded
+        except json.JSONDecodeError:
+            merged = {}
+    servers = merged.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        servers = {}
+        merged["mcpServers"] = servers
+    servers["pcb-eye"] = entry
+
+    written = False
+    if write:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        written = True
+
+    return {
+        "client": norm,
+        "mode": "json",
+        "target_path": str(target),
+        "written": written,
+        "config": merged,
+        "snippet": json.dumps(merged, indent=2, ensure_ascii=False),
+        "entry": entry,
+        "skill_path": (root / "skills" / "pcb-visual-review" / "SKILL.md").as_posix(),
+    }

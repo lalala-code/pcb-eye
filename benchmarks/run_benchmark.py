@@ -1366,6 +1366,7 @@ def compute_summary_metrics(
     tn = sum(1 for c in cases if not c.expected_positive and not c.detected_positive)
 
     recall = tp / max(tp + fn, 1)
+    fnr = fn / max(tp + fn, 1)
     precision = tp / max(tp + fp, 1)
     fpr = fp / max(fp + tn, 1)
     f1 = 2 * precision * recall / max(precision + recall, 1e-9)
@@ -1398,6 +1399,7 @@ def compute_summary_metrics(
         "cases_passed": sum(1 for c in cases if c.passed),
         "confusion_matrix": {"tp": tp, "fp": fp, "tn": tn, "fn": fn},
         "recall_pct": round(recall * 100.0, 1),
+        "fnr_pct": round(fnr * 100.0, 1),
         "precision_pct": round(precision * 100.0, 1),
         "false_positive_rate_pct": round(fpr * 100.0, 1),
         "f1_pct": round(f1 * 100.0, 1),
@@ -1467,7 +1469,7 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
         "",
         "| 核心指标 | 裸文本 / 裸 VLM 全板直看（物理/上下文瓶颈） | 接入 `pcb-eye` 引擎（确定性实测） | 对比与工程价值 |",
         "| :--- | :---: | :---: | :--- |",
-        f"| {s['total_cases']} 用例缺陷检出率（Recall） | 不可靠（{obs['inner_or_bottom_occluded_in_top_view']}/{obs['evaluated_defect_cases']} 内层/底层缺陷在顶视图 **100% 物理遮挡**；{obs['sub_vit_patch_or_occluded_count']}/{obs['evaluated_defect_cases']} 缺陷 <14px ViT Patch 或被遮挡） | **{s['recall_pct']:.1f}%**（TP={s['confusion_matrix']['tp']} / FN={s['confusion_matrix']['fn']}） | 直接基于 `.epcb2` 矢量图元做 Shapely 布尔 + NetworkX 拓扑测量，彻底消除遮挡与像素盲区 |",
+        f"| {s['total_cases']} 用例缺陷检出率（Recall / 漏报率 FNR） | 不可靠（{obs['inner_or_bottom_occluded_in_top_view']}/{obs['evaluated_defect_cases']} 内层/底层缺陷在顶视图 **100% 物理遮挡**；{obs['sub_vit_patch_or_occluded_count']}/{obs['evaluated_defect_cases']} 缺陷 <14px ViT Patch 或被遮挡） | **Recall {s['recall_pct']:.1f}% / FNR {s['fnr_pct']:.1f}%**（TP={s['confusion_matrix']['tp']} / FN={s['confusion_matrix']['fn']}） | 直接基于 `.epcb2` 矢量图元做 Shapely 布尔 + NetworkX 拓扑测量，彻底消除遮挡与像素盲区 |",
         f"| 误报率（FPR，5 项阴性对照） | 高（视觉误判“假近真远”电容与电源网） | **{s['false_positive_rate_pct']:.1f}%**（FP={s['confusion_matrix']['fp']} / TN={s['confusion_matrix']['tn']}） | 严格区分 `USB_DP` 与 `USB_VBUS`、真近 vs 假近回路、安全板边余量 |",
         f"| 空间坐标定位精度（mm） | 仅能粗估区域，无精确坐标 | **均值 {s['localization_error_mm']['mean']:.3f} mm**（最大 {s['localization_error_mm']['max']:.3f} mm） | 直接返回精确 `(x, y) mm` 与 ROI 框，精确到丝印/焊盘/过孔级 |",
         f"| 局部特征有效光学分辨率 | 4 层板全图约 `13.7 px/mm` | ROI 诊断特写平均提升 **{obs['avg_roi_optical_magnification_x']}×** | 自动裁切缺陷 ROI + 叠加 `mm` 网格与 `#1/#2` Set-of-Mark 锚点 |",
