@@ -96,10 +96,10 @@
 
 | 模型厂商 | 模型名称 | 接入模式 | 形态 | 工具调用 | 5 项客观得分 | 耗时 (s) | 总 Token | 结果 |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **DeepSeek** | `deepseek-chat` | OpenAI 兼容 Tool Loop | Text | 6 次 | **5 / 5** | 11.08 | 21,450 | ✅ **PASSED** |
-| **Alibaba (Qwen)** | `qwen-plus` | DashScope Tool Loop | Text | 6 次 | **5 / 5** | 22.77 | 21,574 | ✅ **PASSED** |
-| **Alibaba (Qwen-VL)** | `qwen3-vl-plus` | DashScope Tool + Set-of-Mark 看图 | **VLM** | 6 次 | **5 / 5** | 23.85 | 22,656 | ✅ **PASSED** |
-| **MiniMax** | `MiniMax-M4` | MiniMax Tool + Set-of-Mark 看图 | **VLM** | 6 次 | **5 / 5** | 28.82 | 22,934 | ✅ **PASSED** |
+| **DeepSeek** | `deepseek-chat` | OpenAI 兼容 Tool Loop | Text | 6 次 | **5 / 5** | 31.70 | 27,473 | ✅ **PASSED** |
+| **Alibaba (Qwen)** | `qwen-plus` | DashScope Tool Loop | Text | 6 次 | **5 / 5** | 39.07 | 27,645 | ✅ **PASSED** |
+| **Alibaba (Qwen-VL)** | `qwen3-vl-plus` | DashScope Tool + Set-of-Mark 看图 | **VLM** | 6 次 | **5 / 5** | 43.47 | 28,669 | ✅ **PASSED** |
+| **MiniMax** | `MiniMax-M4` | MiniMax Tool + Set-of-Mark 看图 | **VLM** | 6 次 | **5 / 5** | 49.75 | 27,818 | ✅ **PASSED** |
 | **OpenAI (GPT / Codex)** | `Codex / ChatGPT` | MCP 客户端端到端实测 | **VLM** | 6 次 | **5 / 5** | - | - | ✅ **PASSED** |
 
 ### 嘉立创EDA专业版 `4.1.140` 实机官方 DRC 联动验证

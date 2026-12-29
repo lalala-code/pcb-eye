@@ -1,6 +1,6 @@
 {
   "project": "case-03-rev3-4layer",
-  "updated_utc": "2026-12-29T01:18:41Z",
+  "updated_utc": "2026-12-29T06:59:25Z",
   "records": [
     {
       "vendor": "DeepSeek",
@@ -27,12 +27,12 @@
       ],
       "tool_call_count": 6,
       "turns": 3,
-      "latency_s": 11.08,
-      "prompt_tokens": 19882,
-      "completion_tokens": 1568,
-      "total_tokens": 21450,
-      "timestamp_utc": "2026-12-29T01:14:51Z",
-      "response_excerpt": "## 打样前空间审查结论（case-03-rev3-4layer）\n\n### 1. 板卡概况\n| 项目 | 数值 |\n|---|---|\n| 尺寸 | 96.52 × 49.53 mm（47.71 cm²，在 JLC 10×10cm 内） |\n| 铜层数 | **4 层**（Top / Inner1 / Inner2 / Bottom） |\n| 器件数 | **295**（顶层 294 + 底层 1） |\n| 焊盘 / 走线 / 过孔 | 719 / 2475 / 380（全为 NORMAL 通孔） |\n| 网络 / 铺铜 / 丝印文字 | 74 / 4（全部已填充）/ 97 |\n| 铺铜覆盖率 | Top 40.25%、Inner1 88.72%、Inner2 88.02%、Bottom 70.45% |\n| 工艺下限 | 最小线宽 0.127 mm(5 mil)、最小过孔孔径 0.305 mm、最小过孔直径 0.521 mm |\n\n### 2. 三项审计结果\n- **高速回流路径**：5 处 `RETURN_PATH_VOID`（1 error + 4 warning），涉及 USB_DM/USB_DP/SWDIO/SWCLK，参考层为 Inner1(GND) 与 Inner2(5V)。\n- **去耦回路**：14 颗去耦电容、12 个 IC 电源引脚受审，5 处超限（3 error + 2 warning），最差回路 15.98 mm（限值 8.0 mm）。\n- **顶层丝印**：16 处冲突，全部为 `SILK_OVER_VIA`（丝印压过孔），无压焊盘/压板边/文字重叠。\n\n### 3. 关键问题定位\n- **RET-001（最严重，error）**：网络 **USB_DM**（Top 层走线），跨越 Inner1 参考层 **2.531 mm** 铜空洞，位置 (47.743, −40.632) mm；父走线长 3.922 mm，空洞占其 65%，参考网络 GND 在空洞末端中断（`end_ref_nets: []`）。已用 `return_path_audit` 预设渲染确认（ROI 42.86/−46.157 → 52.934/−36.132 mm，标记 #1）。\n- **DEC-001（最严重，error）**：**U3.28（HT16K33A-28SOP，5V）→ C5**，真实布线回路 **15.982 mm**（电源 6.934 + 地 9.048，2 个过孔，直线距离仅 6.208 mm，绕行比 1.12），超限 8.0 mm 约 2 倍。主因是地回路绕行 9.05 mm 且经 2 个过孔。\n\n### 4. 丝印 dry_run 预演（未写回）\n- 冲突数：**修复前 16 → 修复后 0**（resolved 16，moved 1",
+      "latency_s": 31.7,
+      "prompt_tokens": 25820,
+      "completion_tokens": 1653,
+      "total_tokens": 27473,
+      "timestamp_utc": "2026-12-29T06:58:53Z",
+      "response_excerpt": "# 打样前空间审查结论（case-03-rev3-4layer）\n\n## 1. 板卡概况\n| 项目 | 数值 |\n|---|---|\n| 尺寸 | 96.52 × 49.53 mm（47.71 cm²，在 JLC 10×10cm 内） |\n| 铜层数 | **4 层**（Top / Inner1 / Inner2 / Bottom） |\n| 器件数 | **295**（顶层 294 + 底层 1） |\n| 焊盘 / 走线 / 过孔 | 719 / 2475 / 380（全部 NORMAL 通孔） |\n| 网络 / 铺铜 / 丝印文字 | 74 / 4（全部已填充）/ 97 |\n| 工艺 | 最小线宽 0.127 mm(5 mil)、最小过孔孔 0.305 mm、最小过孔盘 0.521 mm |\n| 铺铜覆盖率 | Top 40.24%、Inner1 88.72%、Inner2 88.02%、Bottom 70.45% |\n\n## 2. 三项审计结果\n- **高速回流路径**：17 项（error 11 / warning 6）——`RETURN_PATH_VOID` 5 项、`RETURN_PATH_REF_PLANE_CHANGE` 12 项；匹配高速网：IMU_SCK、OSC_IN、OSC_OUT、SWCLK、SWDIO、USB_DM、USB_DP（检查 26 条合并走线、12 次换层）。\n- **去耦回路**：7 项（error 3 / warning 4），14 颗去耦电容，最差回路 15.97 mm（≈13.6 nH），限值 8.0 mm。\n- **顶层丝印**：16 项，全部为 `SILK_OVER_VIA`（丝印压过孔），无压焊盘/压板边/文字重叠。\n\n## 3. 关键问题确认\n**RET-001（最严重回流问题）** — 网络 **USB_DM**（Top 层），在 **Inner1 参考层（GND）上跨越 2.531 mm 铜皮空洞**，位置 (47.743, −40.632) mm，父走线长 3.905 mm。诊断视图已渲染确认（744×768 px，ROI 42.86/−46.157 → 52.934/−36.132 mm），同区域还标出 #2 RET-004（USB_DP 换层）与 #3 RET-005（USB_DM 换层），即 USB 差分对在 J1 附近同时存在空洞 + 参考层由 Inner1(GND) 切到 Inner2(5V) 且 2.5 mm 内无桥接电容（最近 C5 约 9.6–10.2 mm）——**建议优先处理**。\n\n**DEC-001** — IC **U3.28（HT16K33A-28SOP，5V）→ 电容 C5**，真实布线回路 **15.972 mm**（电源 6.872 mm + 地 9.100 mm，2 ",
       "error_message": null
     },
     {
@@ -60,12 +60,12 @@
       ],
       "tool_call_count": 6,
       "turns": 3,
-      "latency_s": 22.77,
-      "prompt_tokens": 20969,
-      "completion_tokens": 605,
-      "total_tokens": 21574,
-      "timestamp_utc": "2026-12-29T01:15:02Z",
-      "response_excerpt": "审查结论（打样前空间合规性）：\n\n- 板卡为 **4层板**（Top/Inner1/Inner2/Bottom），共 **295颗器件**；  \n- 最严重高速回流问题：**RET-001**，网络名 `USB_DM`，跨 Inner1 参考平面空洞长度 **2.53 mm**；  \n- 最严重去耦回路问题：**DEC-001**，位号 `C5`，对应 IC `U3.28`，实测回路长度 **15.98 mm**（超限 7.98 mm）；  \n- 顶层丝印冲突：修复前 **16处**（全部 SILK_OVER_VIA），dry_run 预演后降至 **0处**，确认令牌为 `da045cf7d89f`。  \n\n✅ 建议：优先修正 RET-001（加宽 Inner1 GND 铜皮或重布 USB_DM）、DEC-001（将 C5 移至 U3 第28脚正下方并缩短路径），再执行丝印自动调整。",
+      "latency_s": 39.07,
+      "prompt_tokens": 27048,
+      "completion_tokens": 597,
+      "total_tokens": 27645,
+      "timestamp_utc": "2026-12-29T06:55:15Z",
+      "response_excerpt": "审查结论（打样前空间审查）：\n\n- 板卡为 **4 层板**（Top/Inner1/Inner2/Bottom），共 **295 个器件**；  \n- 最严重高速回流问题 **RET-001**：网络 `USB_DM` 在 Top 层穿越 Inner1 参考平面空洞，**空洞长度 2.53 mm**；  \n- 最严重去耦回路问题 **DEC-001**：`U3.28`（5V）→ `C5` 回路总长 **15.97 mm**（超限 7.97 mm）；  \n- 顶层丝印冲突：**修复前 16 处**（全部 SILK_OVER_VIA），dry_run 预演后 **修复后 0 处**，`confirm_token = 8a29da74720e`。  \n\n✅ 建议：优先修补 RET-001 区域 Inner1 铜皮、缩短 DEC-001 回路，并确认 dry_run 后提交正式修正。",
       "error_message": null
     },
     {
@@ -93,12 +93,12 @@
       ],
       "tool_call_count": 6,
       "turns": 3,
-      "latency_s": 23.85,
-      "prompt_tokens": 21973,
-      "completion_tokens": 683,
-      "total_tokens": 22656,
-      "timestamp_utc": "2026-12-29T01:17:05Z",
-      "response_excerpt": "审查结论如下：\n\n- **板卡概况**：4层板（Top/Inner1/Inner2/Bottom），共295个器件（顶层294，底层1）。\n- **RET-001 问题**：高速网络 `USB_DM` 在 Top 层跨越 Inner1 层参考铜皮空洞 2.53 mm（坐标 ≈ [47.74, -40.63] mm），已由诊断图 #1 锚点与黄色高亮确认。\n- **DEC-001 问题**：IC `U3` 的 5V 电源引脚（Pin 28）至去耦电容 `C5` 的真实回路长度为 **15.98 mm**（超标 7.98 mm），远超 8 mm 限值。\n- **丝印修复预演**：顶层原 16 处丝印覆铜/过孔冲突，dry_run 后可全部消除（冲突数 16 → 0），确认令牌为 `da045cf7d89f`。\n\n建议：优先修复 RET-001（加宽 Inner1 铜皮或改线）、DEC-001（重布 C5 或增加就近电容），再执行丝印自动修正。",
+      "latency_s": 43.47,
+      "prompt_tokens": 28028,
+      "completion_tokens": 641,
+      "total_tokens": 28669,
+      "timestamp_utc": "2026-12-29T06:55:54Z",
+      "response_excerpt": "**打样前空间审查结论（简洁版）**\n\n- **板卡概况**：4层板（Top/Inner1/Inner2/Bottom），共295个器件。\n- **最严重高速回流问题**：`RET-001`，网络 `USB_DM` 跨越 Inner1 层参考铜空洞，长度 **2.53 mm**（图中 #1 黄色高亮区域）。\n- **最严重去耦回路问题**：`DEC-001`，U3.28 → C5 回路总长 **15.97 mm**（超限 7.97 mm）。\n- **丝印冲突修复**：顶层原 16 处 `SILK_OVER_VIA` 冲突，dry_run 预演后全部消除（冲突数 16→0），确认令牌为 `8a29da74720e`。\n\n> 建议优先修复 RET-001 空洞与 DEC-001 去耦路径，再执行丝印自动重排。",
       "error_message": null
     },
     {
@@ -126,12 +126,12 @@
       ],
       "tool_call_count": 6,
       "turns": 3,
-      "latency_s": 28.82,
-      "prompt_tokens": 20203,
-      "completion_tokens": 2731,
-      "total_tokens": 22934,
-      "timestamp_utc": "2026-12-29T01:17:29Z",
-      "response_excerpt": "## 打样前空间审查结论 · PCB1（case-03-rev3-4layer）\n\n### 1. 板卡概况\n| 项目 | 数值 |\n|---|---|\n| 尺寸 | 96.52 × 49.53 mm（47.71 cm²，在 JLC 10×10 cm 内） |\n| 铜层数 | **4 层**（Top / Inner1 / Inner2 / Bottom） |\n| 器件总数 | **295**（顶 294 / 底 1） |\n| 焊盘 / 走线 / 过孔 | 719 / 2475 / 380（均为 NORMAL） |\n| 命名网络 / 铺铜 | 74 / 4（4 块均已填充） |\n| 丝印文本 | 97 |\n| 最小线宽 / 最小孔 | 0.127 mm(5 mil) / 孔 0.305 mm、盘 0.521 mm |\n\n铺铜覆盖率 Top 40.25%、Inner1 88.72%、Inner2 88.02%、Bottom 70.45% —— 内层参考平面完整度尚可，但 Top 铺铜偏少。\n\n### 2. 高速回流路径（阈值 min_split 0.8 mm）\n共 5 处 `RETURN_PATH_VOID`，命中高速网 7 条（IMU_SCK、OSC_IN、OSC_OUT、SWCLK、SWDIO、USB_DM、USB_DP）。\n\n- **RET-001（error，最严重）**：网络 **USB_DM**，信号层 Top，参考层 Inner1（GND），**空洞长度 2.531 mm**，位置 (47.743, -40.632)，所在走线总长仅 3.922 mm —— 即该段近 2/3 长度失去参考平面。\n- RET-002 USB_DP 1.753 mm / RET-003 USB_DM(Bottom，参考 5V) 1.752 mm / RET-004 SWDIO 1.238 mm / RET-005 SWCLK 1.208 mm（均为 warning）。\n\n**诊断视图确认**：渲染 ROI [42.86,-46.157]–[52.934,-36.132]、1 mm 栅格，`#1` 锚点落在 (47.743, -40.632)，标注 “USB_DM 2.53mm”，与审计数据一致。图中红色为 Top 高速网，黄色高亮为跨空洞段，可见其呈弧形绕过 Inner1 参考平面上一个过孔反焊盘（antipad），**空洞成因是内层 GND 平面上过孔反焊盘与相邻空洞连片**，而非大面积挖空；两侧红色走线各自连续，仅黄色弧段无参考铜。建议：在空洞旁就近补 1–2 颗 GND 回流过孔（缝合到 Inner1/Inner2 GND），或把该段 USB_DM 改走避开反焊盘。\n\n### 3. 去耦电容回路（限值 8.0 mm，14 颗电容，12 个电源引脚）\n- **DEC-",
+      "latency_s": 49.75,
+      "prompt_tokens": 25857,
+      "completion_tokens": 1961,
+      "total_tokens": 27818,
+      "timestamp_utc": "2026-12-29T06:56:37Z",
+      "response_excerpt": "## 打样前空间审查结论（case-03-rev3-4layer）\n\n**结论：暂不建议直接打样**，需先处理回流路径与去耦问题（丝印问题已可自动修复但尚未写回）。\n\n### 1. 板卡概况\n| 项目 | 数值 |\n|---|---|\n| 尺寸 | 96.52 × 49.53 mm（47.712 cm²，在嘉立创 10×10 cm 内）|\n| 铜层数 | **4 层**（Top / Inner1 / Inner2 / Bottom）|\n| 器件数 | **295**（顶层 294 / 底层 1）|\n| 其它 | 焊盘 719、走线 2475、过孔 380、网络 74、丝印文本 97 |\n| 工艺 | 最小线宽 0.127 mm(5 mil)，最小过孔 0.305/0.521 mm |\n\n### 2. 高速回流路径（17 处不连续：11 error / 6 warning）\n- **RET-001（最严重，error）**：网络 **USB_DM**（Top 层）在 **(47.743, -40.632) mm** 处跨越 Inner1(GND) 参考铜空洞，**空洞长度 2.531 mm**（所在母线长 3.905 mm）。\n- 诊断视图已确认：ROI=[42.86, -46.157]–[52.934, -36.132] mm 内，`#1` 锚点落在 USB_DM 走线上，黄色高亮沿 (47.51, -41.657)→(47.71, -40.632)→(48.434, -41.382) 展开，与 split_coords 完全吻合；同框 `#2`/`#3` 还显示 USB_DP/USB_DM 在 (47.906, -41.182)、(48.614, -41.182) 处 Top→Bottom 换层、参考面由 Inner1(GND) 变为 Inner2(5V)，2.5 mm 内无跨接电容（最近 C5 约 9.57–10.18 mm）。\n- 建议：缩小/封闭 Inner1 该处反焊盘空洞，或将 USB_DM 移至实心参考铜上；并在两处换层过孔旁 2.5 mm 内补 100 nF 跨接电容。\n\n### 3. 去耦电容回路（7 项超限：3 error / 4 warning，限值 8.0 mm）\n- **DEC-001**：位号 **C5**（U3.28 / 5V → C5），**真实回路长度 15.972 mm**（≈13.63 nH，面积 18.915 mm²；电源 6.872 mm + 地 9.100 mm，2 个地过孔，直线仅 6.208 mm）。\n- 次严重：DEC-002 U2.28→C2 14.066 mm、DEC-003 U1.9→C13 12.907 mm。建议 C5/C2/C13 移至距对应电源引脚 2 mm 内并就近打地孔。\n\n### 4. 顶",
       "error_message": null
     },
     {
