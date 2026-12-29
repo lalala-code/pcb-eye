@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Test & Lint (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Set up Node.js (for official EasyEDA validate-source.js)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Clone official EasyEDA format validator
+        run: git clone --depth 1 https://github.com/easyeda/easyeda-format-skill.git vendor/easyeda-format-skill
+
+      - name: Install dependencies
+        run: uv sync --extra dev --python ${{ matrix.python-version }}
+
+      - name: Run pcb-eye doctor
+        run: uv run pcb-eye doctor
+
+      - name: Lint with Ruff
+        run: uv run ruff check .
+
+      - name: Run pytest suite
+        run: uv run pytest -v
+
+      - name: Verify clean-room benchmark script
+        run: uv run python benchmarks/run_benchmark.py --out out/ci-benchmark
+
+      - name: Build distribution wheel
+        run: uv build --wheel

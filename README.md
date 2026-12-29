@@ -1,5 +1,10 @@
 # pcb-eye (`lceda-spatial-eye`)
 
+[![CI](https://github.com/lalala-code/pcb-eye/actions/workflows/ci.yml/badge.svg)](https://github.com/lalala-code/pcb-eye/actions/workflows/ci.yml)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![License: MITNC-1.1](https://img.shields.io/badge/license-MITNC--1.1-orange.svg)](LICENSE)
+[![MCP Tools: 10](https://img.shields.io/badge/MCP_Tools-10-brightgreen.svg)](#六cli-命令与-10-个-mcp-工具参考)
+
 `#嘉立创EDA AI生态热身赛` · `工具生态赛道（CLI + MCP）` · `兼容 AI Agent 赛道（Skill）` · `MITNC-1.1` · `Python >= 3.10`
 
 > 给所有 PCB Agent 装上“眼睛”的**零训练空间感知与视觉审查引擎**（面向嘉立创EDA专业版 `.eprj3` / `.epcb2` 工程，提供 **12 命令 CLI + 10 原子 MCP Server + Agent Skill + 无头 `lceda-pro` 官方 DRC 自动回滚闭环**）
