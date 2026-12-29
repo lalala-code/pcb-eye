@@ -85,10 +85,10 @@
 | 误报率（FPR，6 项阴性对照） | 易误判“假近真远”电容与电源轨 | **0.0%**（FP=0 / TN=6） | 精确区分高速网 vs `USB_VBUS`、真连通 vs 悬空/孤岛桥接电容及安全余量 |
 | 空间定位精度（误差均值） | 无精确坐标 | **0.000 mm**（最大 `0.001 mm`） | 精确到焊盘/过孔/丝印几何中心 `(x, y) mm` |
 | ROI 诊断图有效光学分辨率 | 4 层板全图约 `13.7 px/mm` | 平均提升 **3.27×** | 自动裁切完整回路/缺陷 ROI + `mm` 网格 + `#1/#2` 锚点 + 修复建议 |
-| 4 层板输入 Token 消耗 | 直喂 `.epcb2` 约 **1,248,341 tokens** | 摘要 JSON + 1 张 1024px 诊断图 ≈ **11,756 tokens** | 文本 Token 压缩 **99.12%**（~106× 降本） |
+| 4 层板输入 Token 消耗 | 直喂 `.epcb2` 约 **1,248,341 tokens** | 摘要 JSON + 1 张 1024px 诊断图 ≈ **11,797 tokens** | 文本 Token 压缩 **99.12%**（~106× 降本） |
 | 真实 4 层板丝印自动避让 | N/A（无法安全写回） | **`16 -> 0` 冲突**（100% 消除） | 支持 Dry-Run 对比图 + 全板指纹/严重度零回退比对 + SHA-256 精确回滚 |
 | 写回官方差分校验通过率 | N/A | **100.0%**（3/3 真实板 `delta=0`） | 严格写入 `PCB` 区段末尾 + `validate-source.js` 差分归因护栏 |
-| 500 器件 4 层大板压测 | 上下文严重溢出 / 渲染失真 | **1,254.9 ms**，峰值内存 **11.77 MB** | 满足 300+ 器件大板秒级响应与低内存目标 |
+| 500 器件 4 层大板压测 | 上下文严重溢出 / 渲染失真 | **1,520.2 ms**，峰值内存 **12.41 MB** | 满足 300+ 器件大板秒级响应与低内存目标 |
 
 ### 多模型厂商同一任务兼容性实测（4 大全球厂商 / 5 模型 100% 满分通过）
 
@@ -115,9 +115,9 @@
 
 | 工程目录 | 层数 | 器件 / 焊盘 / 走线 / 过孔 | `.epcb2` 体积 / 行数 | 全量审计耗时 | 峰值内存 | TopSilk 自动修复 | 官方差分校验 & 回滚 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `case-01-eprj3-example` | 2L | 12 / 25 / 2 / 0 | 129.5 KB / 565 行 | **64.3 ms** | 1.14 MB | `0 -> 0` | PASS (`delta=0`) / EXACT |
-| `case-02-ra6e2-mcu` | 2L | 35 / 164 / 677 / 113 | 2,185.9 KB / 5,920 行 | **1,351.2 ms** | 19.76 MB | `1 -> 0` | PASS (`delta=0`) / EXACT |
-| `case-03-rev3-4layer` | **4L** | **295 / 719 / 2,475 / 380** | 4,907.0 KB / 28,631 行 | **2,911.1 ms** | 41.56 MB | **`16 -> 0`** | PASS (`delta=0`) / EXACT |
+| `case-01-eprj3-example` | 2L | 12 / 25 / 2 / 0 | 129.5 KB / 565 行 | **69.1 ms** | 1.14 MB | `0 -> 0` | PASS (`delta=0`) / EXACT |
+| `case-02-ra6e2-mcu` | 2L | 35 / 164 / 677 / 113 | 2,185.9 KB / 5,920 行 | **1,900.0 ms** | 19.76 MB | `1 -> 0` | PASS (`delta=0`) / EXACT |
+| `case-03-rev3-4layer` | **4L** | **295 / 719 / 2,475 / 380** | 4,907.0 KB / 28,631 行 | **3,627.2 ms** | 41.56 MB | **`16 -> 0`** | PASS (`delta=0`) / EXACT |
 
 ---
 
@@ -148,7 +148,7 @@ uv run pcb-eye doctor
 ### 3. 一键跑通全量测试、Benchmark 与 3 分钟演示闭环
 
 ```bash
-# 运行全部 51 项单元与真实板集成测试 + Ruff 代码检查
+# 运行全部 52 项单元与真实板集成测试 + Ruff 代码检查
 uv run ruff check .
 uv run pytest -v
 
@@ -169,9 +169,9 @@ powershell -ExecutionPolicy Bypass -File scripts/run_demo.ps1
 | :--- | :--- | :--- |
 | `pcb-eye doctor [--json]` | 环境与官方工具链自检 | 输出 Python、依赖库、Node、`validate-source.js`、`lceda-pro` 就绪状态 |
 | `pcb-eye inspect <path> [--probe] [--json]` | 解析 `.eprj3` 目录或 `.epcb2` 多段日志流 | 输出文档段数、图元统计、层栈、畸形行计数与坐标探针 |
-| `pcb-eye validate <board.epcb2> --doc PCB [--json]` | 调用官方 `validate-source.js` 做 Schema/引用校验 | 输出官方错误计数与明细 JSON |
+| `pcb-eye validate <board.epcb2> [--doc PCB] [--json]` | 调用官方 `validate-source.js` 做 Schema/引用校验 | 输出官方错误计数与明细 JSON |
 | `pcb-eye drc <project.eprj3> [--json]` | 无头调用本机嘉立创EDA专业版 CLI (`lceda-pro`) 执行官方 DRC | 自动打开工程 → 激活 PCB → `eda.pcb_Drc.checkDetailed` → 自动销毁无头会话 |
-| `pcb-eye audit <path> --all --out <dir> [--render-top N]` | 运行全部 P0+P1 空间体检并渲染 Top-N 特写 | 生成 `audit_report.json`、`audit_report.md` 及带 `#1/#2` 的诊断 PNG |
+| `pcb-eye audit <path> --all --out <dir> [--render-top N] [--stitch-radius-mm R]` | 运行全部 P0+P1 空间体检并渲染 Top-N 特写 | 生成 `audit_report.json`、`audit_report.md` 及带 `#1/#2` 的诊断 PNG |
 | `pcb-eye render <path> --preset <preset> [--finding ID] --out <png>` | 渲染整板视图（4 套）或 VLM 诊断特写（4 套） | 预设：`overview/top/bottom/inner` 与 `silkscreen_audit/return_path_audit/power_loop_audit/congestion_map` |
 | `pcb-eye query <path> --x <mm> --y <mm> --radius <mm>` | R-Tree 局部近邻空间感知 | 返回半径内器件、网络、过孔、丝印及空余面积比例 |
 | `pcb-eye free-space <path> --width <mm> --height <mm> --layer top` | 最大空白矩形（MER）空位搜索 | 返回零碰撞候选放器件中心坐标 `(x, y) mm` 与矩形框 |
@@ -269,12 +269,12 @@ claude mcp add pcb-eye -- uv --directory /绝对路径/到/jlcaitool run pcb-eye
 | :--- | :--- | :--- | :--- |
 | **AC-01** | 环境自检与工程脚手架 | `pcb-eye doctor` 准确检测 Python、依赖库、Node、`lceda-pro` 与官方校验脚本状态；仓库可复现 | ✅ **已完成**（`pcb-eye doctor` 全项通过 + 官方 `validate-source.js` 集成） |
 | **AC-02** | `.eprj3` / `.epcb2` 解析与几何还原 | 正确回放多段 `ticket` 日志流，完成顶/底层坐标变换（旋转/镜像），渲染与 EDA 界面一致 | ✅ **已完成**（Shapely IR + `STRtree` + 底层 26/26 焊盘 `0.00 mil` 实证 + 3 块真实板渲染校准） |
-| **AC-03** | P0 空间原语（总览/丝印/跨分割/去耦） | 4 项 P0 确定性分析均输出结构化 JSON，支持 300+ 器件大板秒级执行 | ✅ **已完成**（295 器件 4 层板全量审计 **2.91 s**，500 器件 4 层压测 **1.25 s**，含独立铜岛连通校验、断地报错与避空洞测地线回路分析） |
+| **AC-03** | P0 空间原语（总览/丝印/跨分割/去耦） | 4 项 P0 确定性分析均输出结构化 JSON，支持 300+ 器件大板秒级执行 | ✅ **已完成**（295 器件 4 层板全量审计 **3.63 s**，500 器件 4 层压测 **1.52 s**，含独立铜岛连通校验、断地报错与避空洞测地线回路分析） |
 | **AC-04** | VLM 视觉提示渲染器 + MCP 联调 | 支持 4 套预设视图与 Set-of-Mark 坐标网格标注；通过 FastMCP 返回多模态 `ImageContent` | ✅ **已完成**（4 套诊断预设 + 完整回路 ROI + `#1/#2` 锚点 + 器件/焊盘编号 + 电感估算 + 底部修复建议条 + 中文字体回退 + MCP 多模态实测通过） |
 | **AC-05** | 丝印自动避让写回 + 安全护栏闭环 | `--dry-run` 对比图、`--apply` 快照备份、官方 `validate-source.js` 差分校验、`rollback` 回滚与客户端 DRC 复验 | ✅ **已完成**（真实 4 层板 `16 -> 0` 冲突 + 全板指纹/严重度零回退比对 + `delta=0` 归因 + **JLCEDA Pro 4.1.140 实机无头 DRC 0 新增违规** + SHA-256 精确回滚） |
 | **AC-06** | P1 空间原语（近邻/空位/拥塞/板边） | 输出拥塞热力图、板边高危器件清单及可用空位推荐坐标 | ✅ **已完成**（`query` / `free-space` / `edge_congestion` + BOM 安全 `setup-mcp` 一键注册 + **10/10 MCP 工具全部就绪**） |
 | **AC-07** | Benchmark 量化评测（≥3 真实工程） | ≥3 个真实 `.eprj3` 工程 + 15~20 个缺陷用例完成对比报告 | ✅ **已完成**（3 真实板 + **26 用例 Recall 100% / FNR 0% / FPR 0% / 0.000mm 误差**，见 [benchmark_report.md](benchmarks/results/benchmark_report.md)） |
-| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + **4 厂商 5 模型 5/5 兼容性实测** + 动态严格评分器 + [3 分钟演示脚本](docs/demo-script.md) + 51/51 单测 + 双平台 CI 全绿） |
+| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + **4 厂商 5 模型 5/5 兼容性实测** + 动态严格评分器 + [3 分钟演示脚本](docs/demo-script.md) + 52/52 单测 + 双平台 CI 全绿） |
 
 ---
 
@@ -286,7 +286,7 @@ claude mcp add pcb-eye -- uv --directory /绝对路径/到/jlcaitool run pcb-eye
 2. **纯 `.epcb2` 独立工作，暂未解析原理图 `.esch2`**：去耦电容与高速网络识别基于 `.epcb2` 内的 `PAD_NET` 连接关系、位号规则（`U*/IC*`、`C*`）与常见电源/高速网络命名正则；若工程采用非常规命名（如 `RAIL_CORE_A`），高速网络与电源轨均支持通过 `--net-patterns` / `--power-net-patterns`（及对应 MCP 参数）自定义正则覆盖。
 3. **几何/拓扑分析而非全波电磁场仿真**：回流路径跨分割与去耦回路分析输出的是确定性几何缝隙长度与实际走线/过孔最短路长度，旨在快速拦截高频布局布线隐患，不能替代 HyperLynx / HFSS 等 3D 电磁场 SI/PI 仿真。
 4. **桌面端无头 DRC 依赖本机安装嘉立创EDA专业版 `>= V4.1.70`**：若离线环境未安装客户端，`pcb-eye` 全部 6 大空间原语、渲染、MCP 与丝印修复（配合 `validate-source.js`）仍可独立运行，仅 `pcb-eye drc` 需本机存在 `lceda-pro` 可执行文件。
-5. **量化评测对比口径透明声明**：[benchmark_report.md](benchmarks/results/benchmark_report.md) 中的「裸全板图 vs `pcb-eye`」对比基于真实板物理遮挡率、ViT `14px` Patch 分辨率、有效光学放大倍数与 Token 体积等客观可复现指标，以及 20 项 Ground-Truth 用例的确定性实测，未虚构或外推第三方收费 VLM API 分数。
+5. **量化评测对比口径透明声明**：[benchmark_report.md](benchmarks/results/benchmark_report.md) 中的「裸全板图 vs `pcb-eye`」对比基于真实板物理遮挡率、ViT `14px` Patch 分辨率、有效光学放大倍数与 Token 体积等客观可复现指标，以及 26 项 Ground-Truth 用例（20 正例 + 6 阴性对照）的确定性实测，未虚构或外推第三方收费 VLM API 分数。
 
 ---
 
@@ -322,7 +322,7 @@ jlcaitool/
 │   ├── run_benchmark.py                   # 3 真实板 + 26 用例 + 500 器件压测自动化评测脚本
 │   ├── run_multi_model_eval.py            # 多模型厂商同一任务兼容性自动化评测脚本（含动态严格评分器）
 │   └── results/                           # 自动生成的量化对比与多厂商实测报告 (MD + JSON)
-└── tests/                                 # 51 项单元与真实板集成回归测试
+└── tests/                                 # 52 项单元与真实板集成回归测试
 ```
 
 ---

@@ -3,15 +3,29 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
 
 SUPPORTED_MCP_CLIENTS: tuple[str, ...] = ("cursor", "claude-code", "codex", "json")
+_CODEX_SECTION_RE = re.compile(
+    r"""^\s*\[mcp_servers\.(?:pcb-eye|"pcb-eye"|'pcb-eye')\]""",
+    flags=re.MULTILINE,
+)
 
 
 def _detect_repo_root() -> Path:
     return Path(__file__).resolve().parents[3]
+
+
+def _has_repo_project(root: Path) -> bool:
+    return (root / "pyproject.toml").is_file()
+
+
+def _detect_skill_path(root: Path) -> str | None:
+    skill = root / "skills" / "pcb-visual-review" / "SKILL.md"
+    return skill.as_posix() if skill.is_file() else None
 
 
 def _default_cursor_config_path() -> Path:
@@ -23,11 +37,10 @@ def _default_codex_config_path() -> Path:
 
 
 def build_mcp_server_entry(repo_root: Path | None = None) -> dict[str, Any]:
-    """Build portable stdio MCP entry for `pcb-eye` using `uv` (or current Python fallback)."""
+    """Build portable stdio MCP entry for `pcb-eye` using `uv` in a source checkout or `pcb-eye` fallback."""
     root = (repo_root or _detect_repo_root()).resolve()
     root_posix = root.as_posix()
-    uv_bin = shutil.which("uv")
-    if uv_bin:
+    if shutil.which("uv") and _has_repo_project(root):
         return {
             "command": "uv",
             "args": ["--directory", root_posix, "run", "pcb-eye", "mcp"],
@@ -52,12 +65,13 @@ def generate_mcp_setup(
 
     root = (repo_root or _detect_repo_root()).resolve()
     entry = build_mcp_server_entry(root)
-    uv_available = shutil.which("uv") is not None
+    use_uv_repo = (shutil.which("uv") is not None) and _has_repo_project(root)
+    skill_path = _detect_skill_path(root)
 
     if norm == "claude-code":
         cmd = (
             f"claude mcp add pcb-eye -- uv --directory {root.as_posix()} run pcb-eye mcp"
-            if uv_available
+            if use_uv_repo
             else "claude mcp add pcb-eye -- pcb-eye mcp"
         )
         return {
@@ -66,7 +80,7 @@ def generate_mcp_setup(
             "written": False,
             "command": cmd,
             "entry": entry,
-            "skill_path": (root / "skills" / "pcb-visual-review" / "SKILL.md").as_posix(),
+            "skill_path": skill_path,
             "note": "Run the command above in your shell to register `pcb-eye` into Claude Code.",
         }
 
@@ -82,7 +96,7 @@ def generate_mcp_setup(
         if write:
             target.parent.mkdir(parents=True, exist_ok=True)
             existing = target.read_text(encoding="utf-8-sig") if target.is_file() else ""
-            if "[mcp_servers.pcb-eye]" not in existing:
+            if not _CODEX_SECTION_RE.search(existing):
                 sep = "" if (not existing or existing.endswith("\n")) else "\n"
                 target.write_text(existing + sep + toml_block.lstrip("\n"), encoding="utf-8")
                 written = True
@@ -93,7 +107,7 @@ def generate_mcp_setup(
             "written": written,
             "snippet": toml_block.strip(),
             "entry": entry,
-            "skill_path": (root / "skills" / "pcb-visual-review" / "SKILL.md").as_posix(),
+            "skill_path": skill_path,
         }
 
     # Cursor or standard `mcpServers` JSON
@@ -106,7 +120,7 @@ def generate_mcp_setup(
             "config": json_payload,
             "snippet": json.dumps(json_payload, indent=2, ensure_ascii=False),
             "entry": entry,
-            "skill_path": (root / "skills" / "pcb-visual-review" / "SKILL.md").as_posix(),
+            "skill_path": skill_path,
         }
 
     # Cursor `.cursor/mcp.json` safe merge (supports UTF-8 BOM and refuses to overwrite invalid JSON)
@@ -151,5 +165,5 @@ def generate_mcp_setup(
         "config": merged,
         "snippet": json.dumps(merged, indent=2, ensure_ascii=False),
         "entry": entry,
-        "skill_path": (root / "skills" / "pcb-visual-review" / "SKILL.md").as_posix(),
+        "skill_path": skill_path,
     }

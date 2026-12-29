@@ -45,7 +45,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run_demo.ps1
   2. `power_loop_audit`（[case02-power-loop-audit.png](images/case02-power-loop-audit.png)）：展示 RA6E2 真板上的“假近真远”去耦陷阱 —— `U1.42 -> C7` 肉眼直线仅 `0.88 mm`，但避铜皮空洞测地线实测真实绕行回路长达 **`16.83 mm (~14.1 nH)`**（`0.0000 mm` 悬空穿空洞，默认视野完整包络全部回路）；同时可在 4 层板上展示绕空洞后新挖出的 `U5.8 -> C16`（`9.84 mm`）隐藏隐患。
   3. `congestion_map`（[case03-congestion-map.png](images/case03-congestion-map.png)）：展示全板布线拥堵热力图与 Top 5 拥塞热点。
 - **口播要点**：
-  > 「295 器件、2475 条走线的 4 层板，全量解析加 6 大空间原语体检只需 **2–3 秒**，输出文本相比原文件压缩 **99.1%**。传统 DRC 查不出的内层跨分割、换层缺连通桥接电容、绕铜皮空洞的隐藏长去耦回路，都被精准量化到 `0.001 mm` 并裁切成 3 倍以上放大的高对比度特写交给任意 VLM 复核。」
+  > 「295 器件、2475 条走线的 4 层板，全量解析加 6 大空间原语体检只需 **3–4 秒**，输出文本相比原文件压缩 **99.1%**。传统 DRC 查不出的内层跨分割、换层缺连通桥接电容、绕铜皮空洞的隐藏长去耦回路，都被精准量化到 `0.001 mm` 并裁切成 3 倍以上放大的高对比度特写交给任意 VLM 复核。」
 
 ---
 
@@ -82,4 +82,4 @@ powershell -ExecutionPolicy Bypass -File scripts/run_demo.ps1
 
 - **画面操作**：展示 [benchmarks/results/benchmark_report.md](../benchmarks/results/benchmark_report.md) 关键结论表，或在 Claude Code / Cursor 中展示 `pcb-eye mcp` 已注册的 10 个工具与 [SKILL.md](../skills/pcb-visual-review/SKILL.md)。
 - **口播要点**：
-  > 「我们在 3 份官方真实工程与 **26 项 Ground-Truth 用例**上完成实测：缺陷检出率 **Recall 100% / 漏报率 FNR 0%**、阴性对照误报率 **FPR 0%**、坐标定位误差均值 **0.000 mm**；500 器件 4 层压测板端到端仅 **1.25 秒**、峰值内存 **11.8 MB**，并在 **DeepSeek / Qwen / Qwen-VL / MiniMax / OpenAI** 等 4 大全球厂商 5 款模型上全部 5/5 实测通过。通过内置 `pcb-eye setup-mcp` 一行命令即可安全接入 Cursor、Codex、Claude Code 等任意 MCP 客户端。欢迎试用 `pcb-eye`，谢谢大家！」
+  > 「我们在 3 份官方真实工程与 **26 项 Ground-Truth 用例**上完成实测：缺陷检出率 **Recall 100% / 漏报率 FNR 0%**、阴性对照误报率 **FPR 0%**、坐标定位误差均值 **0.000 mm**；500 器件 4 层压测板端到端仅 **1.52 秒**、峰值内存 **12.4 MB**，并在 **DeepSeek / Qwen / Qwen-VL / MiniMax / OpenAI** 等 4 大全球厂商 5 款模型上全部 5/5 实测通过。通过内置 `pcb-eye setup-mcp` 一行命令即可安全接入 Cursor、Codex、Claude Code 等任意 MCP 客户端。欢迎试用 `pcb-eye`，谢谢大家！」

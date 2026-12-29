@@ -592,3 +592,25 @@ def test_setup_mcp_bom_and_corrupt_json_safety_and_cli(tmp_path: Path) -> None:
     cli_payload = json.loads(proc.stdout)
     assert cli_payload["client"] == "json"
     assert "pcb-eye" in cli_payload["config"]["mcpServers"]
+
+
+def test_setup_mcp_wheel_fallback_and_quoted_codex_toml(tmp_path: Path) -> None:
+    """When run outside a source checkout (e.g. wheel install), setup-mcp falls back to `pcb-eye mcp`."""
+    non_repo = tmp_path / "site_packages_sim"
+    non_repo.mkdir()
+
+    res_json = generate_mcp_setup("json", repo_root=non_repo)
+    assert res_json["entry"] == {"command": "pcb-eye", "args": ["mcp"]}
+    assert res_json["skill_path"] is None
+
+    res_claude = generate_mcp_setup("claude-code", repo_root=non_repo)
+    assert res_claude["command"] == "claude mcp add pcb-eye -- pcb-eye mcp"
+
+    # Codex TOML already using quoted key `[mcp_servers."pcb-eye"]` must not be duplicated
+    codex_cfg = tmp_path / ".codex" / "config.toml"
+    codex_cfg.parent.mkdir(parents=True)
+    original = '[mcp_servers."pcb-eye"]\ncommand = "pcb-eye"\nargs = ["mcp"]\n'
+    codex_cfg.write_text(original, encoding="utf-8")
+    res_codex = generate_mcp_setup("codex", repo_root=non_repo, config_path=codex_cfg, write=True)
+    assert res_codex["written"] is False
+    assert codex_cfg.read_text(encoding="utf-8") == original
