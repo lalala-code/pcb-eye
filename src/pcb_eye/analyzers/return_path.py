@@ -7,14 +7,16 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 
+import networkx as nx
 from shapely.geometry import GeometryCollection, LineString, MultiLineString, Point
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import linemerge, unary_union
+from shapely.strtree import STRtree
 
 from pcb_eye.analyzers.models import AnalyzerResult, Finding, make_roi_mm_from_bounds_mil
 from pcb_eye.analyzers.summary import ordered_copper_stackup
-from pcb_eye.geometry.spatial_ir import BoardModel, PadGeom
-from pcb_eye.parser.layers import layer_name
+from pcb_eye.geometry.spatial_ir import BoardModel, PadGeom, ViaGeom
+from pcb_eye.parser.layers import LayerId, layer_name
 from pcb_eye.parser.models import MIL_TO_MM, mil_to_mm, mm_to_mil
 
 DEFAULT_HIGH_SPEED_PATTERNS: tuple[str, ...] = (
@@ -64,6 +66,89 @@ def _iter_linestrings(geom: BaseGeometry | None) -> Iterable[LineString]:
     elif isinstance(geom, (MultiLineString, GeometryCollection)):
         for sub in geom.geoms:
             yield from _iter_linestrings(sub)
+
+
+_CONNECT_TOL_MIL = 2.0
+
+
+def _build_net_plane_graph(
+    model: BoardModel,
+    net_name: str,
+    pour_nets_by_layer: dict[int, dict[str, BaseGeometry]],
+) -> nx.Graph:
+    """Build a physical copper connectivity graph for one reference net with `PLANE:<lid>` anchors."""
+    g = nx.Graph()
+    all_copper = model.copper_layers or [LayerId.TOP, LayerId.BOTTOM]
+    layer_nodes: dict[int, list[tuple[str, BaseGeometry, tuple[float, float]]]] = {}
+
+    def register(nid: str, lids: list[int], geom: BaseGeometry, xy: tuple[float, float]) -> None:
+        g.add_node(nid)
+        for lid in lids:
+            layer_nodes.setdefault(lid, []).append((nid, geom, xy))
+
+    for pad in model.pads:
+        if pad.net_name != net_name:
+            continue
+        lids = all_copper if pad.layer_id == LayerId.MULTI else [pad.layer_id]
+        register(f"PAD:{pad.record_id}", lids, pad.geom, pad.center_mil)
+
+    for via in model.vias:
+        if via.net_name != net_name:
+            continue
+        register(f"VIA:{via.record_id}", all_copper, via.geom, via.center_mil)
+
+    for trk in model.tracks:
+        if trk.net_name != net_name:
+            continue
+        c0 = trk.centerline.coords[0]
+        c1 = trk.centerline.coords[-1]
+        n0 = f"TRK:{trk.record_id}:0"
+        n1 = f"TRK:{trk.record_id}:1"
+        r_buf = max(trk.width_mil * 0.5, _CONNECT_TOL_MIL)
+        register(n0, [trk.layer_id], Point(c0[0], c0[1]).buffer(r_buf, quad_segs=4), (c0[0], c0[1]))
+        register(n1, [trk.layer_id], Point(c1[0], c1[1]).buffer(r_buf, quad_segs=4), (c1[0], c1[1]))
+        g.add_edge(n0, n1, weight=trk.centerline.length * MIL_TO_MM)
+
+    for lid, items in layer_nodes.items():
+        geoms = [it[1] for it in items]
+        tree = STRtree(geoms)
+        for i, (nid_a, geom_a, xy_a) in enumerate(items):
+            probe = geom_a.buffer(_CONNECT_TOL_MIL)
+            for j in tree.query(probe, predicate="intersects"):
+                j_int = int(j)
+                if j_int <= i:
+                    continue
+                nid_b, _, xy_b = items[j_int]
+                d_mm = math.hypot(xy_a[0] - xy_b[0], xy_a[1] - xy_b[1]) * MIL_TO_MM
+                if not g.has_edge(nid_a, nid_b) or d_mm < g[nid_a][nid_b]["weight"]:
+                    g.add_edge(nid_a, nid_b, weight=d_mm)
+
+        plane_geom = pour_nets_by_layer.get(lid, {}).get(net_name)
+        if plane_geom is not None and not plane_geom.is_empty:
+            plane_node = f"PLANE:{lid}"
+            g.add_node(plane_node)
+            plane_probe = plane_geom.buffer(_CONNECT_TOL_MIL)
+            for k in tree.query(plane_probe, predicate="intersects"):
+                nid = items[int(k)][0]
+                g.add_edge(nid, plane_node, weight=0.0)
+
+    return g
+
+
+def _pad_to_plane_stub_mm(
+    net_graph: nx.Graph,
+    pad: PadGeom,
+    target_plane_layer: int,
+) -> float | None:
+    """Return shortest physical copper length (mm) from `pad` to the `target_plane_layer` pour, or None if unconnected."""
+    src = f"PAD:{pad.record_id}"
+    dst = f"PLANE:{target_plane_layer}"
+    if src not in net_graph or dst not in net_graph:
+        return None
+    try:
+        return float(nx.shortest_path_length(net_graph, src, dst, weight="weight"))
+    except nx.NetworkXNoPath:
+        return None
 
 
 def _adjacent_reference_layer(
@@ -255,8 +340,8 @@ def check_return_path(
         if pad.component_id:
             pads_by_comp.setdefault(pad.component_id, []).append(pad)
 
-    # Index 2-pad capacitors by unordered pair of nets `{net_a, net_b}` -> list of `(refdes, center_mil)`
-    bridging_caps: dict[frozenset[str], list[tuple[str, tuple[float, float]]]] = {}
+    # Index 2-pad capacitors by unordered pair of nets `{net_a, net_b}` -> `(refdes, center_mil, pad_by_net)`
+    bridging_caps: dict[frozenset[str], list[tuple[str, tuple[float, float], dict[str, PadGeom]]]] = {}
     for comp in model.components:
         if not cap_re.match(comp.refdes):
             continue
@@ -265,13 +350,23 @@ def check_return_path(
             pair_key = frozenset({cpads[0].net_name, cpads[1].net_name})
             cx = (cpads[0].center_mil[0] + cpads[1].center_mil[0]) * 0.5
             cy = (cpads[0].center_mil[1] + cpads[1].center_mil[1]) * 0.5
-            bridging_caps.setdefault(pair_key, []).append((comp.refdes, (cx, cy)))
+            pad_map = {cpads[0].net_name: cpads[0], cpads[1].net_name: cpads[1]}
+            bridging_caps.setdefault(pair_key, []).append((comp.refdes, (cx, cy), pad_map))
 
-    vias_by_net: dict[str, list[tuple[float, float]]] = {}
+    vias_by_net: dict[str, list[ViaGeom]] = {}
     for v in model.vias:
         if v.net_name:
-            vias_by_net.setdefault(v.net_name, []).append(v.center_mil)
+            vias_by_net.setdefault(v.net_name, []).append(v)
 
+    # Lazy physical copper connectivity graphs per reference net (built only for involved plane nets)
+    plane_graph_cache: dict[str, nx.Graph] = {}
+
+    def _get_plane_graph(rn: str) -> nx.Graph:
+        if rn not in plane_graph_cache:
+            plane_graph_cache[rn] = _build_net_plane_graph(model, rn, pour_nets_by_layer)
+        return plane_graph_cache[rn]
+
+    max_cap_stub_mm = max(stitch_radius_mm * 3.0, 8.0)
     checked_transitions = 0
     seen_transition_keys: set[tuple[str, int, int]] = set()
 
@@ -321,17 +416,25 @@ def check_return_path(
 
             if shared_ref_nets:
                 # Same reference net on two distinct physical layers -> need a nearby return stitching via
+                # that physically contacts BOTH reference planes' copper pours!
                 nearest_dist_mm: float | None = None
                 for rn in shared_ref_nets:
-                    for ox, oy in vias_by_net.get(rn, []):
-                        d_mm = math.hypot(ox - via.center_mil[0], oy - via.center_mil[1]) * MIL_TO_MM
+                    pour_a = pour_nets_by_layer.get(ref_a, {}).get(rn)
+                    pour_b = pour_nets_by_layer.get(ref_b, {}).get(rn)
+                    if pour_a is None or pour_b is None:
+                        continue
+                    for sv in vias_by_net.get(rn, []):
+                        sv_probe = sv.geom.buffer(_CONNECT_TOL_MIL)
+                        if not (pour_a.intersects(sv_probe) and pour_b.intersects(sv_probe)):
+                            continue
+                        d_mm = math.hypot(sv.center_mil[0] - via.center_mil[0], sv.center_mil[1] - via.center_mil[1]) * MIL_TO_MM
                         if nearest_dist_mm is None or d_mm < nearest_dist_mm:
                             nearest_dist_mm = d_mm
                 if nearest_dist_mm is not None and nearest_dist_mm <= stitch_radius_mm:
                     continue
 
                 ref_net_label = min(shared_ref_nets)
-                dist_txt = f"{nearest_dist_mm:.2f} mm" if nearest_dist_mm is not None else "none on board"
+                dist_txt = f"{nearest_dist_mm:.2f} mm" if nearest_dist_mm is not None else "none connected to both planes"
                 hint = (
                     f"Place a '{ref_net_label}' return stitching via within {stitch_radius_mm:.1f} mm of "
                     f"signal via ({vx_mm}, {vy_mm}) mm to couple {layer_name(ref_a)} and {layer_name(ref_b)}."
@@ -345,7 +448,7 @@ def check_return_path(
                     summary=(
                         f"High-speed net '{via.net_name}' transitions {layer_name(la)}->{layer_name(lb)} "
                         f"switching {ref_net_label} reference planes ({layer_name(ref_a)}->{layer_name(ref_b)}) "
-                        f"with no stitching via within {stitch_radius_mm:.1f} mm (nearest: {dist_txt})."
+                        f"with no connected stitching via within {stitch_radius_mm:.1f} mm (nearest: {dist_txt})."
                     ),
                     location_mm={"x": vx_mm, "y": vy_mm},
                     roi_mm=roi,
@@ -367,13 +470,23 @@ def check_return_path(
                 raw_findings.append((sev_rank["warning"], 1, -(nearest_dist_mm or 99.0), finding))
             else:
                 # Distinct reference nets (e.g. Inner1 GND -> Inner2 5V) -> need a nearby bridging decoupling cap
+                # whose two pads are PHYSICALLY CONNECTED via copper/vias to BOTH reference planes!
                 na, nb = min(nets_a), min(nets_b)
                 nearest_cap_mm: float | None = None
                 nearest_cap_ref: str | None = None
+                unconnected_nearby_caps: list[str] = []
                 for net_x in nets_a:
                     for net_y in nets_b:
-                        for cref, (cx, cy) in bridging_caps.get(frozenset({net_x, net_y}), []):
+                        gx = _get_plane_graph(net_x)
+                        gy = _get_plane_graph(net_y)
+                        for cref, (cx, cy), pad_map in bridging_caps.get(frozenset({net_x, net_y}), []):
                             d_mm = math.hypot(cx - via.center_mil[0], cy - via.center_mil[1]) * MIL_TO_MM
+                            stub_a = _pad_to_plane_stub_mm(gx, pad_map[net_x], ref_a)
+                            stub_b = _pad_to_plane_stub_mm(gy, pad_map[net_y], ref_b)
+                            if stub_a is None or stub_b is None or (stub_a + stub_b) > max_cap_stub_mm:
+                                if d_mm <= stitch_radius_mm and cref not in unconnected_nearby_caps:
+                                    unconnected_nearby_caps.append(cref)
+                                continue
                             if nearest_cap_mm is None or d_mm < nearest_cap_mm:
                                 nearest_cap_mm = d_mm
                                 nearest_cap_ref = cref
@@ -384,12 +497,18 @@ def check_return_path(
                 cap_txt = (
                     f"{nearest_cap_ref} at {nearest_cap_mm:.2f} mm"
                     if nearest_cap_mm is not None and nearest_cap_ref
-                    else "none found"
+                    else "none electrically connected"
                 )
-                hint = (
-                    f"Add a 100nF stitching capacitor bridging '{na}' and '{nb}' within {stitch_radius_mm:.1f} mm "
-                    f"of via ({vx_mm}, {vy_mm}) mm, or route '{via.net_name}' on layers sharing the same GND plane."
-                )
+                if unconnected_nearby_caps:
+                    hint = (
+                        f"Nearby cap(s) {', '.join(sorted(unconnected_nearby_caps))} lack copper/via connections to "
+                        f"{layer_name(ref_a)}({na})/{layer_name(ref_b)}({nb}); route short vias to both planes or add a connected 100nF stitching cap."
+                    )
+                else:
+                    hint = (
+                        f"Add a 100nF stitching capacitor with short vias to '{na}' ({layer_name(ref_a)}) and '{nb}' ({layer_name(ref_b)}) "
+                        f"within {stitch_radius_mm:.1f} mm of via ({vx_mm}, {vy_mm}) mm."
+                    )
                 finding = Finding(
                     finding_id="",
                     category="return_path",
@@ -399,7 +518,7 @@ def check_return_path(
                     summary=(
                         f"High-speed net '{via.net_name}' transitions {layer_name(la)}->{layer_name(lb)}, "
                         f"switching reference plane {layer_name(ref_a)}({na}) -> {layer_name(ref_b)}({nb}) "
-                        f"without a nearby bridging cap within {stitch_radius_mm:.1f} mm (nearest: {cap_txt})."
+                        f"without a nearby connected bridging cap within {stitch_radius_mm:.1f} mm (nearest: {cap_txt})."
                     ),
                     location_mm={"x": vx_mm, "y": vy_mm},
                     roi_mm=roi,
@@ -413,6 +532,7 @@ def check_return_path(
                         "start_ref_nets": sorted(nets_a),
                         "end_ref_nets": sorted(nets_b),
                         "nearest_bridging_cap": nearest_cap_ref,
+                        "unconnected_nearby_caps": sorted(unconnected_nearby_caps),
                     },
                     metrics={
                         "nearest_bridging_cap_mm": round(nearest_cap_mm, 3) if nearest_cap_mm is not None else None,

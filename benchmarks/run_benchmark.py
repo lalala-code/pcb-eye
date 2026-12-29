@@ -1169,6 +1169,165 @@ def run_20_ground_truth_cases() -> list[CaseOutcome]:
             )
         )
 
+    # --- CASE 21: RET-06 (Adversarial Positive: floating/unconnected bridging cap must NOT silence alert!) ---
+    ret06_txt = _build_base_fixture(
+        title="RetFloatingBridgeCap",
+        four_layer=True,
+        extra_pcb_lines=[
+            *_pour_lines("i1_gnd", 15, "GND", 0, 0, 1200, 1000, ticket=3),
+            *_pour_lines("i2_5v", 16, "5V", 0, 0, 1200, 1000, ticket=4),
+            '{"type":"LINE","ticket":5,"id":"t_top"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"SPI_CLK","startX":200,"startY":500,"endX":500,"endY":500,"width":8}|',
+            '{"type":"VIA","ticket":6,"id":"v_sig"}||{"groupId":0,"locked":false,"netName":"SPI_CLK","ruleName":"Default","centerX":500,"centerY":500,"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL","topSolderExpansion":null,"bottomSolderExpansion":null}|',
+            '{"type":"LINE","ticket":7,"id":"t_bot"}||{"groupId":0,"layerId":2,"locked":false,"zIndex":-1,"netName":"SPI_CLK","startX":500,"startY":500,"endX":800,"endY":500,"width":8}|',
+            # Unconnected C1 right next to the via (PAD_NET only, ZERO vias/tracks to Inner1/Inner2!)
+            *_comp_lines("c_float", "C1", "fp_cap2", 525, 500, pad_nets={("1", "cp1"): "5V", ("2", "cp2"): "GND"}, ticket=8),
+        ],
+    )
+    m_ret06 = build_board_model(parse_epcb2_text(ret06_txt))
+    res_ret06 = check_return_path(m_ret06, stitch_radius_mm=2.5)
+    codes, err = _closest_finding_error_mm(
+        res_ret06.findings, {"RETURN_PATH_REF_PLANE_CHANGE"}, (mil_to_mm(500.0), mil_to_mm(500.0))
+    )
+    outcomes.append(
+        CaseOutcome(
+            case_id="BENCH-RET-06",
+            category="return_path",
+            source_board="synthetic-4L-unconnected-cap",
+            description="Floating nearby 5V/GND cap without plane vias must NOT silence RETURN_PATH_REF_PLANE_CHANGE",
+            expected_positive=True,
+            detected_positive=bool(codes),
+            passed=bool(codes),
+            matched_codes=codes,
+            localization_error_mm=err,
+            defect_span_mm=0.6,
+            inner_layer_occluded=True,
+            full_board_px_per_mm=round(_effective_px_per_mm(30.5, 25.4), 2),
+            defect_px_full_board=0.0,
+            roi_px_per_mm=round(_effective_px_per_mm(10.0, 10.0), 2),
+            defect_px_roi=round(0.6 * _effective_px_per_mm(10.0, 10.0), 1),
+            naive_vlm_visibility_issue="Nearby cap looks placed on Top; only inner-plane copper connectivity reveals it is floating",
+        )
+    )
+
+    # --- CASE 22: RET-07 (Negative Control: electrically connected bridging cap resolves plane switch) ---
+    ret07_txt = _build_base_fixture(
+        title="RetConnectedBridgeCap",
+        four_layer=True,
+        extra_pcb_lines=[
+            *_pour_lines("i1_gnd", 15, "GND", 0, 0, 1200, 1000, ticket=3),
+            *_pour_lines("i2_5v", 16, "5V", 0, 0, 1200, 1000, ticket=4),
+            '{"type":"LINE","ticket":5,"id":"t_top"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"SPI_CLK","startX":200,"startY":500,"endX":500,"endY":500,"width":8}|',
+            '{"type":"VIA","ticket":6,"id":"v_sig"}||{"groupId":0,"locked":false,"netName":"SPI_CLK","ruleName":"Default","centerX":500,"centerY":500,"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL","topSolderExpansion":null,"bottomSolderExpansion":null}|',
+            '{"type":"LINE","ticket":7,"id":"t_bot"}||{"groupId":0,"layerId":2,"locked":false,"zIndex":-1,"netName":"SPI_CLK","startX":500,"startY":500,"endX":800,"endY":500,"width":8}|',
+            *_comp_lines("c_conn", "C1", "fp_cap2", 525, 500, pad_nets={("1", "cp1"): "5V", ("2", "cp2"): "GND"}, ticket=8),
+            # Short vias physically connecting both pads of C1 to Inner2(5V) and Inner1(GND)!
+            '{"type":"VIA","ticket":9,"id":"v_c5v"}||{"groupId":0,"locked":false,"netName":"5V","ruleName":"Default","centerX":525,"centerY":500,"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL","topSolderExpansion":null,"bottomSolderExpansion":null}|',
+            '{"type":"VIA","ticket":10,"id":"v_cgnd"}||{"groupId":0,"locked":false,"netName":"GND","ruleName":"Default","centerX":565,"centerY":500,"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL","topSolderExpansion":null,"bottomSolderExpansion":null}|',
+        ],
+    )
+    m_ret07 = build_board_model(parse_epcb2_text(ret07_txt))
+    res_ret07 = check_return_path(m_ret07, stitch_radius_mm=2.5)
+    bad_ret07 = [f.code for f in res_ret07.findings if f.code == "RETURN_PATH_REF_PLANE_CHANGE"]
+    outcomes.append(
+        CaseOutcome(
+            case_id="BENCH-RET-07",
+            category="return_path",
+            source_board="synthetic-4L-connected-cap",
+            description="[Negative Control] Physically connected 5V<->GND bridging cap within 1.5mm resolves plane switch",
+            expected_positive=False,
+            detected_positive=bool(bad_ret07),
+            passed=not bad_ret07,
+            matched_codes=bad_ret07,
+        )
+    )
+
+    # --- CASE 23: DEC-05 (Void-avoiding geodesic detour inside GND pour with central slot) ---
+    poured_id = json.dumps(["POURED", "gnd_slotted"], separators=(",", ":"))
+    dec05_txt = _build_base_fixture(
+        title="DecVoidDetour",
+        four_layer=False,
+        extra_pcb_lines=[
+            *_comp_lines("u1", "U1", "fp_ic3", 200, 300, pad_nets={("1", "p1"): "3V3", ("2", "p2"): "GND", ("3", "p3"): "IO"}, ticket=3),
+            *_comp_lines("c1", "C1", "fp_cap2", 410, 300, pad_nets={("1", "cp1"): "3V3", ("2", "cp2"): "GND"}, ticket=4),
+            '{"type":"LINE","ticket":5,"id":"l_3v3"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"3V3","startX":200,"startY":300,"endX":410,"endY":300,"width":12}|',
+            '{"type":"VIA","ticket":6,"id":"v_g1"}||{"groupId":0,"locked":false,"netName":"GND","ruleName":"Default","centerX":250,"centerY":300,"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL","topSolderExpansion":null,"bottomSolderExpansion":null}|',
+            '{"type":"VIA","ticket":7,"id":"v_g2"}||{"groupId":0,"locked":false,"netName":"GND","ruleName":"Default","centerX":450,"centerY":300,"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL","topSolderExpansion":null,"bottomSolderExpansion":null}|',
+            '{"type":"POUR","ticket":8,"id":"gnd_slotted"}||{"groupId":0,"layerId":2,"locked":false,"zIndex":-1,"netName":"GND","width":6,"name":"GND_SLOT","order":1,"path":[["R",100,700,500,600,0,0]],"pourType":{"pourType":"SOLID","fineness":4},"keepIsland":false}|',
+            f'{{"type":"POURED","ticket":8,"id":{json.dumps(poured_id)}}}||{{"pourFill":[{{"id":"pf_slot","strokeWidth":0,"fill":true,"path":[[10,10,"L",60,10,60,70,10,70,10,10],[30,20,"L",40,20,40,62,30,62,30,20]]}}]}}|',
+        ],
+    )
+    m_dec05 = build_board_model(parse_epcb2_text(dec05_txt))
+    res_dec05 = check_decoupling_loops(m_dec05, max_loop_mm=8.0)
+    f_dec05 = next((f for f in res_dec05.findings if f.code in {"DECOUPLING_LONG_LOOP", "DECOUPLING_FAKE_CLOSE_LOOP"}), None)
+    detour_ok = False
+    if f_dec05 is not None:
+        g_mm = float(f_dec05.metrics["gnd_path_mm"])
+        x0, y0, x1, y1 = f_dec05.roi_mm
+        all_in_roi = all(
+            x0 <= pt[0] <= x1 and y0 <= pt[1] <= y1
+            for pt in (*f_dec05.metrics["power_path_coords_mm"], *f_dec05.metrics["gnd_path_coords_mm"])
+        )
+        detour_ok = g_mm > 6.5 and all_in_roi
+    outcomes.append(
+        CaseOutcome(
+            case_id="BENCH-DEC-05",
+            category="decoupling",
+            source_board="synthetic-2L-void-geodesic",
+            description="Slotted GND plane forces copper-contained geodesic detour around void & full-loop ROI",
+            expected_positive=True,
+            detected_positive=detour_ok,
+            passed=detour_ok,
+            matched_codes=[f_dec05.code] if (f_dec05 is not None and detour_ok) else [],
+            localization_error_mm=0.0 if detour_ok else None,
+            defect_span_mm=2.54,
+            inner_layer_occluded=True,
+            full_board_px_per_mm=round(_effective_px_per_mm(30.5, 25.4), 2),
+            defect_px_full_board=0.0,
+            roi_px_per_mm=round(_effective_px_per_mm(12.0, 12.0), 2),
+            defect_px_roi=round(2.54 * _effective_px_per_mm(12.0, 12.0), 1),
+            naive_vlm_visibility_issue="Bottom GND slot is occluded in Top view; straight Euclidean approximation underestimates detour",
+        )
+    )
+
+    # --- CASE 24: DEC-06 (Multi-IC shared decoupling capacitor detection) ---
+    dec06_txt = _build_base_fixture(
+        title="DecSharedCap",
+        four_layer=False,
+        extra_pcb_lines=[
+            *_comp_lines("u1", "U1", "fp_ic3", 200, 500, pad_nets={("1", "p1"): "3V3", ("2", "p2"): "GND", ("3", "p3"): "S1"}, ticket=3),
+            *_comp_lines("u2", "U2", "fp_ic3", 800, 500, pad_nets={("1", "p1"): "3V3", ("2", "p2"): "GND", ("3", "p3"): "S2"}, ticket=4),
+            *_comp_lines("c1", "C1", "fp_cap2", 500, 500, pad_nets={("1", "cp1"): "3V3", ("2", "cp2"): "GND"}, ticket=5),
+            '{"type":"LINE","ticket":6,"id":"lv1"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"3V3","startX":200,"startY":500,"endX":500,"endY":500,"width":12}|',
+            '{"type":"LINE","ticket":6,"id":"lv2"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"3V3","startX":500,"startY":500,"endX":800,"endY":500,"width":12}|',
+            '{"type":"LINE","ticket":7,"id":"lg1"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"GND","startX":250,"startY":500,"endX":540,"endY":500,"width":12}|',
+            '{"type":"LINE","ticket":7,"id":"lg2"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"GND","startX":540,"startY":500,"endX":850,"endY":500,"width":12}|',
+        ],
+    )
+    m_dec06 = build_board_model(parse_epcb2_text(dec06_txt))
+    res_dec06 = check_decoupling_loops(m_dec06, max_loop_mm=8.0)
+    codes, err = _closest_finding_error_mm(
+        res_dec06.findings, {"DECOUPLING_SHARED_CAP"}, (mil_to_mm(500.0), mil_to_mm(500.0))
+    )
+    outcomes.append(
+        CaseOutcome(
+            case_id="BENCH-DEC-06",
+            category="decoupling",
+            source_board="synthetic-2L-shared-cap",
+            description="Two distinct ICs (U1, U2) sharing a single bypass capacitor C1 triggers DECOUPLING_SHARED_CAP",
+            expected_positive=True,
+            detected_positive=bool(codes),
+            passed=bool(codes),
+            matched_codes=codes,
+            localization_error_mm=err,
+            defect_span_mm=1.0,
+            full_board_px_per_mm=round(_effective_px_per_mm(30.5, 25.4), 2),
+            defect_px_full_board=round(1.0 * _effective_px_per_mm(30.5, 25.4), 1),
+            roi_px_per_mm=round(_effective_px_per_mm(12.0, 12.0), 2),
+            defect_px_roi=round(1.0 * _effective_px_per_mm(12.0, 12.0), 1),
+            naive_vlm_visibility_issue="Shared bypass topology across multiple ICs requires net-graph assignment rather than visual proximity",
+        )
+    )
+
     return outcomes
 
 
@@ -1470,7 +1629,7 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
         "| 核心指标 | 裸文本 / 裸 VLM 全板直看（物理/上下文瓶颈） | 接入 `pcb-eye` 引擎（确定性实测） | 对比与工程价值 |",
         "| :--- | :---: | :---: | :--- |",
         f"| {s['total_cases']} 用例缺陷检出率（Recall / 漏报率 FNR） | 不可靠（{obs['inner_or_bottom_occluded_in_top_view']}/{obs['evaluated_defect_cases']} 内层/底层缺陷在顶视图 **100% 物理遮挡**；{obs['sub_vit_patch_or_occluded_count']}/{obs['evaluated_defect_cases']} 缺陷 <14px ViT Patch 或被遮挡） | **Recall {s['recall_pct']:.1f}% / FNR {s['fnr_pct']:.1f}%**（TP={s['confusion_matrix']['tp']} / FN={s['confusion_matrix']['fn']}） | 直接基于 `.epcb2` 矢量图元做 Shapely 布尔 + NetworkX 拓扑测量，彻底消除遮挡与像素盲区 |",
-        f"| 误报率（FPR，5 项阴性对照） | 高（视觉误判“假近真远”电容与电源网） | **{s['false_positive_rate_pct']:.1f}%**（FP={s['confusion_matrix']['fp']} / TN={s['confusion_matrix']['tn']}） | 严格区分 `USB_DP` 与 `USB_VBUS`、真近 vs 假近回路、安全板边余量 |",
+        f"| 误报率（FPR，{s['confusion_matrix']['tn'] + s['confusion_matrix']['fp']} 项阴性对照） | 高（视觉误判“假近真远”电容与电源网） | **{s['false_positive_rate_pct']:.1f}%**（FP={s['confusion_matrix']['fp']} / TN={s['confusion_matrix']['tn']}） | 严格区分 `USB_DP` 与 `USB_VBUS`、真近 vs 假近回路、真连通 vs 悬空桥接电容 |",
         f"| 空间坐标定位精度（mm） | 仅能粗估区域，无精确坐标 | **均值 {s['localization_error_mm']['mean']:.3f} mm**（最大 {s['localization_error_mm']['max']:.3f} mm） | 直接返回精确 `(x, y) mm` 与 ROI 框，精确到丝印/焊盘/过孔级 |",
         f"| 局部特征有效光学分辨率 | 4 层板全图约 `13.7 px/mm` | ROI 诊断特写平均提升 **{obs['avg_roi_optical_magnification_x']}×** | 自动裁切缺陷 ROI + 叠加 `mm` 网格与 `#1/#2` Set-of-Mark 锚点 |",
         f"| 4 层板输入 Token 消耗 | {raw_tok_txt} | {compact_tok_txt} | {tok_gain_txt} |",
@@ -1505,7 +1664,7 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "## 3. 20 项 Ground-Truth 缺陷与阴性对照用例明细",
+            f"## 3. {s['total_cases']} 项 Ground-Truth 缺陷与阴性对照用例明细",
             "",
             "| 用例编号 | 类别 | 来源板卡 | 预期 | 检出 | 结果 | 定位误差 (mm) | 裸全板图特征像素 vs ROI 特写像素 | 裸 VLM 盲区分析 |",
             "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |",

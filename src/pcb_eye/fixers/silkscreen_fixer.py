@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import math
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -201,6 +202,106 @@ def _generate_candidate_poses(
     return poses
 
 
+_SEV_RANK: dict[str, int] = {"info": 0, "warning": 1, "error": 2}
+_ID_ENTITY_KEYS: tuple[str, ...] = (
+    "text_record_id",
+    "via_id",
+    "net_name",
+    "signal_layer",
+    "reference_layer",
+    "target_signal_layer",
+    "ic_refdes",
+    "ic_pad_num",
+    "cap_refdes",
+    "power_net",
+    "refdes",
+    "component_id",
+    "pad_id",
+)
+
+
+def _finding_fingerprint(finding: dict[str, Any]) -> str:
+    """Build a stable physical identity key independent of sequential finding_id numbering."""
+    code = str(finding.get("code", ""))
+    layer = str(finding.get("layer", ""))
+    ent = finding.get("entities") or {}
+    parts: list[str] = [code, layer]
+    for key in _ID_ENTITY_KEYS:
+        val = ent.get(key)
+        if val not in (None, "", []):
+            parts.append(f"{key}={val}")
+    for pair_key in ("text_a", "text_b"):
+        sub = ent.get(pair_key)
+        if isinstance(sub, dict) and sub.get("record_id"):
+            parts.append(f"{pair_key}={sub['record_id']}")
+    loc = finding.get("location_mm") or {}
+    if "x" in loc and "y" in loc:
+        parts.append(f"xy=({round(float(loc['x']), 1)},{round(float(loc['y']), 1)})")
+    return "|".join(parts)
+
+
+def compute_full_audit_diff(
+    full_before: dict[str, Any],
+    full_after: dict[str, Any],
+) -> dict[str, Any]:
+    """Compare full-board audits before/after by finding identity fingerprint & severity rank."""
+    per_check_diff: dict[str, dict[str, Any]] = {}
+    non_silk_regression = False
+
+    for chk in ALL_CHECKS:
+        b_list = list(full_before["results"][chk]["findings"])
+        a_list = list(full_after["results"][chk]["findings"])
+        b_cnt = len(b_list)
+        a_cnt = len(a_list)
+        d_cnt = a_cnt - b_cnt
+
+        b_counts: Counter[str] = Counter()
+        a_counts: Counter[str] = Counter()
+        b_max_sev: dict[str, int] = {}
+        a_max_sev: dict[str, int] = {}
+
+        for f in b_list:
+            fp = _finding_fingerprint(f)
+            b_counts[fp] += 1
+            rank = _SEV_RANK.get(str(f.get("severity", "info")), 0)
+            b_max_sev[fp] = max(b_max_sev.get(fp, -1), rank)
+
+        for f in a_list:
+            fp = _finding_fingerprint(f)
+            a_counts[fp] += 1
+            rank = _SEV_RANK.get(str(f.get("severity", "info")), 0)
+            a_max_sev[fp] = max(a_max_sev.get(fp, -1), rank)
+
+        added_keys = sorted((a_counts - b_counts).elements())
+        removed_keys = sorted((b_counts - a_counts).elements())
+        escalated_keys = sorted(
+            fp for fp in (set(b_max_sev) & set(a_max_sev)) if a_max_sev[fp] > b_max_sev[fp]
+        )
+
+        check_regressed = (len(added_keys) > 0) or (len(escalated_keys) > 0) or (d_cnt > 0)
+        if chk != "silkscreen" and check_regressed:
+            non_silk_regression = True
+
+        per_check_diff[chk] = {
+            "before": b_cnt,
+            "after": a_cnt,
+            "delta": d_cnt,
+            "added": len(added_keys),
+            "removed": len(removed_keys),
+            "severity_escalated": len(escalated_keys),
+            "added_fingerprints": added_keys[:5],
+            "escalated_fingerprints": escalated_keys[:5],
+        }
+
+    return {
+        **per_check_diff,
+        "total_before": int(full_before["total_findings"]),
+        "total_after": int(full_after["total_findings"]),
+        "total_delta": int(full_after["total_findings"]) - int(full_before["total_findings"]),
+        "non_silkscreen_regression": non_silk_regression,
+    }
+
+
 def fix_silkscreen(
     project_path: str | Path,
     *,
@@ -384,23 +485,8 @@ def fix_silkscreen(
 
     full_before = run_p0_audit(model_before, checks=ALL_CHECKS, silkscreen_layer="both")
     full_after = run_p0_audit(model_after, checks=ALL_CHECKS, silkscreen_layer="both")
-    per_check_diff: dict[str, dict[str, int]] = {}
-    non_silk_regression = False
-    for chk in ALL_CHECKS:
-        b_cnt = int(full_before["results"][chk]["finding_count"])
-        a_cnt = int(full_after["results"][chk]["finding_count"])
-        d_cnt = a_cnt - b_cnt
-        per_check_diff[chk] = {"before": b_cnt, "after": a_cnt, "delta": d_cnt}
-        if chk != "silkscreen" and d_cnt > 0:
-            non_silk_regression = True
-
-    full_audit_diff: dict[str, Any] = {
-        **per_check_diff,
-        "total_before": int(full_before["total_findings"]),
-        "total_after": int(full_after["total_findings"]),
-        "total_delta": int(full_after["total_findings"]) - int(full_before["total_findings"]),
-        "non_silkscreen_regression": non_silk_regression,
-    }
+    full_audit_diff = compute_full_audit_diff(full_before, full_after)
+    non_silk_regression = bool(full_audit_diff["non_silkscreen_regression"])
 
     # Official differential validation BEFORE touching disk
     validation = validate_patch_differential(

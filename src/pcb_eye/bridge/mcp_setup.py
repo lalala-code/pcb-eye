@@ -81,7 +81,7 @@ def generate_mcp_setup(
         written = False
         if write:
             target.parent.mkdir(parents=True, exist_ok=True)
-            existing = target.read_text(encoding="utf-8") if target.is_file() else ""
+            existing = target.read_text(encoding="utf-8-sig") if target.is_file() else ""
             if "[mcp_servers.pcb-eye]" not in existing:
                 sep = "" if (not existing or existing.endswith("\n")) else "\n"
                 target.write_text(existing + sep + toml_block.lstrip("\n"), encoding="utf-8")
@@ -109,20 +109,32 @@ def generate_mcp_setup(
             "skill_path": (root / "skills" / "pcb-visual-review" / "SKILL.md").as_posix(),
         }
 
-    # Cursor `.cursor/mcp.json` safe merge
+    # Cursor `.cursor/mcp.json` safe merge (supports UTF-8 BOM and refuses to overwrite invalid JSON)
     target = Path(config_path).expanduser().resolve() if config_path else _default_cursor_config_path()
     merged: dict[str, Any] = {}
     if target.is_file():
-        try:
-            loaded = json.loads(target.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                merged = loaded
-        except json.JSONDecodeError:
-            merged = {}
+        raw_cfg = target.read_text(encoding="utf-8-sig")
+        if raw_cfg.strip():
+            try:
+                loaded = json.loads(raw_cfg)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"Existing MCP config '{target}' is not valid JSON ({exc}); "
+                    "refusing to overwrite existing servers."
+                ) from exc
+            if not isinstance(loaded, dict):
+                raise ValueError(
+                    f"Existing MCP config '{target}' root must be a JSON object; "
+                    "refusing to overwrite existing servers."
+                )
+            merged = loaded
+
+    if "mcpServers" in merged and not isinstance(merged["mcpServers"], dict):
+        raise ValueError(
+            f"Existing MCP config '{target}' has non-object 'mcpServers' field; "
+            "refusing to overwrite existing servers."
+        )
     servers = merged.setdefault("mcpServers", {})
-    if not isinstance(servers, dict):
-        servers = {}
-        merged["mcpServers"] = servers
     servers["pcb-eye"] = entry
 
     written = False

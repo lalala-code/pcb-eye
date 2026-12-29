@@ -1,12 +1,12 @@
 {
   "benchmark_version": "1.0",
   "summary": {
-    "total_cases": 20,
-    "cases_passed": 20,
+    "total_cases": 24,
+    "cases_passed": 24,
     "confusion_matrix": {
-      "tp": 15,
+      "tp": 18,
       "fp": 0,
-      "tn": 5,
+      "tn": 6,
       "fn": 0
     },
     "recall_pct": 100.0,
@@ -19,13 +19,13 @@
       "max": 0.001
     },
     "naive_vlm_observability": {
-      "evaluated_defect_cases": 13,
-      "inner_or_bottom_occluded_in_top_view": 4,
-      "sub_vit_patch_or_occluded_count": 7,
-      "avg_roi_optical_magnification_x": 3.54,
-      "pcb_eye_4l_token_reduction_pct": 99.15,
+      "evaluated_defect_cases": 16,
+      "inner_or_bottom_occluded_in_top_view": 6,
+      "sub_vit_patch_or_occluded_count": 9,
+      "avg_roi_optical_magnification_x": 3.33,
+      "pcb_eye_4l_token_reduction_pct": 99.12,
       "pcb_eye_4l_raw_tokens_est": 1248341,
-      "pcb_eye_4l_compact_tokens_est": 11380
+      "pcb_eye_4l_compact_tokens_est": 11756
     },
     "writeback_guardrail": {
       "real_boards_tested": 3,
@@ -36,8 +36,8 @@
         0
       ]
     },
-    "stress_500comp_total_ms": 1618.6,
-    "stress_500comp_peak_mb": 11.22
+    "stress_500comp_total_ms": 1371.7,
+    "stress_500comp_peak_mb": 11.66
   },
   "real_boards": [
     {
@@ -59,11 +59,11 @@
       "pcb_eye_json_tokens_est": 1600,
       "token_reduction_pct": 95.14,
       "timing_ms": {
-        "parse": 8.3,
-        "ir_build": 38.0,
-        "full_audit": 15.9,
-        "total_audit": 62.2,
-        "diag_render": 49.6
+        "parse": 8.7,
+        "ir_build": 45.2,
+        "full_audit": 26.4,
+        "total_audit": 80.3,
+        "diag_render": 30.4
       },
       "peak_memory_mb": 1.14,
       "findings_by_check": {
@@ -103,14 +103,14 @@
       "raw_lines": 5920,
       "malformed_lines": 0,
       "raw_text_tokens_est": 557001,
-      "pcb_eye_json_tokens_est": 9133,
-      "token_reduction_pct": 98.36,
+      "pcb_eye_json_tokens_est": 9105,
+      "token_reduction_pct": 98.37,
       "timing_ms": {
-        "parse": 126.4,
-        "ir_build": 188.5,
-        "full_audit": 222.1,
-        "total_audit": 536.9,
-        "diag_render": 92.8
+        "parse": 84.7,
+        "ir_build": 148.0,
+        "full_audit": 441.9,
+        "total_audit": 674.6,
+        "diag_render": 119.3
       },
       "peak_memory_mb": 19.76,
       "findings_by_check": {
@@ -150,24 +150,24 @@
       "raw_lines": 28631,
       "malformed_lines": 0,
       "raw_text_tokens_est": 1248341,
-      "pcb_eye_json_tokens_est": 10615,
-      "token_reduction_pct": 99.15,
+      "pcb_eye_json_tokens_est": 10991,
+      "token_reduction_pct": 99.12,
       "timing_ms": {
-        "parse": 332.8,
-        "ir_build": 1131.9,
-        "full_audit": 397.2,
-        "total_audit": 1861.9,
-        "diag_render": 201.9
+        "parse": 281.2,
+        "ir_build": 1169.8,
+        "full_audit": 1820.0,
+        "total_audit": 3271.0,
+        "diag_render": 393.0
       },
       "peak_memory_mb": 41.56,
       "findings_by_check": {
         "summary": 0,
         "silkscreen": 20,
         "return_path": 17,
-        "decoupling": 6,
+        "decoupling": 7,
         "edge_congestion": 5
       },
-      "total_findings": 48,
+      "total_findings": 49,
       "full_board_px_per_mm": 9.37,
       "roi_crop_px_per_mm": 89.74,
       "optical_magnification_x": 9.58,
@@ -414,8 +414,8 @@
       "inner_layer_occluded": false,
       "full_board_px_per_mm": 16.95,
       "defect_px_full_board": 14.9,
-      "roi_px_per_mm": 90.4,
-      "defect_px_roi": 79.6,
+      "roi_px_per_mm": 77.21,
+      "defect_px_roi": 67.9,
       "naive_vlm_visibility_issue": "Looks visually adjacent (<0.9mm); only topological graph proves 8.28mm detour"
     },
     {
@@ -573,6 +573,84 @@
       "roi_px_per_mm": null,
       "defect_px_roi": null,
       "naive_vlm_visibility_issue": "Naive VLM has no safe writeback, ticket sequencing, validator guardrail, or rollback"
+    },
+    {
+      "case_id": "BENCH-RET-06",
+      "category": "return_path",
+      "source_board": "synthetic-4L-unconnected-cap",
+      "description": "Floating nearby 5V/GND cap without plane vias must NOT silence RETURN_PATH_REF_PLANE_CHANGE",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "RETURN_PATH_REF_PLANE_CHANGE"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 0.6,
+      "inner_layer_occluded": true,
+      "full_board_px_per_mm": 29.64,
+      "defect_px_full_board": 0.0,
+      "roi_px_per_mm": 90.4,
+      "defect_px_roi": 54.2,
+      "naive_vlm_visibility_issue": "Nearby cap looks placed on Top; only inner-plane copper connectivity reveals it is floating"
+    },
+    {
+      "case_id": "BENCH-RET-07",
+      "category": "return_path",
+      "source_board": "synthetic-4L-connected-cap",
+      "description": "[Negative Control] Physically connected 5V<->GND bridging cap within 1.5mm resolves plane switch",
+      "expected_positive": false,
+      "detected_positive": false,
+      "passed": true,
+      "matched_codes": [],
+      "localization_error_mm": null,
+      "defect_span_mm": null,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": null,
+      "defect_px_full_board": null,
+      "roi_px_per_mm": null,
+      "defect_px_roi": null,
+      "naive_vlm_visibility_issue": ""
+    },
+    {
+      "case_id": "BENCH-DEC-05",
+      "category": "decoupling",
+      "source_board": "synthetic-2L-void-geodesic",
+      "description": "Slotted GND plane forces copper-contained geodesic detour around void & full-loop ROI",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "DECOUPLING_LONG_LOOP"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 2.54,
+      "inner_layer_occluded": true,
+      "full_board_px_per_mm": 29.64,
+      "defect_px_full_board": 0.0,
+      "roi_px_per_mm": 75.33,
+      "defect_px_roi": 191.3,
+      "naive_vlm_visibility_issue": "Bottom GND slot is occluded in Top view; straight Euclidean approximation underestimates detour"
+    },
+    {
+      "case_id": "BENCH-DEC-06",
+      "category": "decoupling",
+      "source_board": "synthetic-2L-shared-cap",
+      "description": "Two distinct ICs (U1, U2) sharing a single bypass capacitor C1 triggers DECOUPLING_SHARED_CAP",
+      "expected_positive": true,
+      "detected_positive": true,
+      "passed": true,
+      "matched_codes": [
+        "DECOUPLING_SHARED_CAP"
+      ],
+      "localization_error_mm": 0.0,
+      "defect_span_mm": 1.0,
+      "inner_layer_occluded": false,
+      "full_board_px_per_mm": 29.64,
+      "defect_px_full_board": 29.6,
+      "roi_px_per_mm": 75.33,
+      "defect_px_roi": 75.3,
+      "naive_vlm_visibility_issue": "Shared bypass topology across multiple ICs requires net-graph assignment rather than visual proximity"
     }
   ],
   "stress_and_edge": {
@@ -594,13 +672,13 @@
         796
       ],
       "timing_ms": {
-        "parse": 116.5,
-        "ir_build": 544.5,
-        "full_audit": 668.0,
-        "render_1024": 289.5,
-        "total": 1618.6
+        "parse": 48.9,
+        "ir_build": 430.5,
+        "full_audit": 690.2,
+        "render_1024": 202.2,
+        "total": 1371.7
       },
-      "peak_memory_mb": 11.22
+      "peak_memory_mb": 11.66
     },
     "edge_resilience": [
       {

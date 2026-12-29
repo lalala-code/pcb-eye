@@ -8,14 +8,24 @@ from dataclasses import dataclass
 from typing import Any
 
 import networkx as nx
-from shapely.geometry import GeometryCollection, MultiPoint, MultiPolygon, Point, Polygon
+from shapely.geometry import (
+    GeometryCollection,
+    LineString,
+    MultiPoint,
+    MultiPolygon,
+    Point,
+    Polygon,
+    box,
+)
 from shapely.geometry.base import BaseGeometry
+from shapely.ops import nearest_points
+from shapely.prepared import PreparedGeometry, prep
 from shapely.strtree import STRtree
 
 from pcb_eye.analyzers.models import AnalyzerResult, Finding, make_roi_mm_from_bounds_mil
 from pcb_eye.geometry.spatial_ir import BoardModel, ComponentGeom, PadGeom
 from pcb_eye.parser.layers import LayerId, layer_name
-from pcb_eye.parser.models import MIL_TO_MM, mil_to_mm
+from pcb_eye.parser.models import MIL_TO_MM, mil_to_mm, mm_to_mil
 
 _GND_NET_RE = re.compile(r"^(?:A|D|P|S|C|E)?GND\d*$|^VSS\d*$", re.IGNORECASE)
 _PWR_NET_RE = re.compile(
@@ -74,6 +84,198 @@ class _NetGraph:
     graph: nx.Graph
     coords_mil: dict[str, tuple[float, float]]
     pour_islands_by_node: dict[str, set[str]]
+    island_polys: dict[str, tuple[Polygon, PreparedGeometry]]
+
+
+def _snap_into_polygon(
+    poly: Polygon,
+    prep_poly: PreparedGeometry,
+    pt: tuple[float, float],
+) -> tuple[float, float]:
+    """Return `pt` if covered by `poly`, otherwise the closest point on `poly`."""
+    p = Point(pt)
+    if prep_poly.covers(p):
+        return pt
+    _, on_poly = nearest_points(p, poly)
+    return (float(on_poly.x), float(on_poly.y))
+
+
+def _polygon_component_containing(
+    geom: BaseGeometry, p1: Point, p2: Point
+) -> Polygon | None:
+    """Extract the single Polygon component of `geom` that covers both `p1` and `p2`."""
+    for poly in _iter_polygons(geom):
+        if poly.buffer(0.5).covers(p1) and poly.buffer(0.5).covers(p2):
+            return poly
+    return None
+
+
+def _geodesic_path_in_polygon(
+    poly: Polygon,
+    prep_poly: PreparedGeometry,
+    start_mil: tuple[float, float],
+    end_mil: tuple[float, float],
+) -> tuple[list[tuple[float, float]], float] | None:
+    """Compute an obstacle-avoiding shortest polyline strictly inside copper `poly` (with holes).
+
+    Every returned segment between interior waypoints is verified with `prep(poly).covers(seg)`
+    so zero millimeters cut across anti-pad voids or copper slots.
+    """
+    s_in = _snap_into_polygon(poly, prep_poly, start_mil)
+    e_in = _snap_into_polygon(poly, prep_poly, end_mil)
+
+    # 1. Fast path: unobstructed straight line strictly inside copper
+    if prep_poly.covers(LineString([s_in, e_in])):
+        pts: list[tuple[float, float]] = [start_mil]
+        if math.hypot(s_in[0] - start_mil[0], s_in[1] - start_mil[1]) > 0.25:
+            pts.append(s_in)
+        if math.hypot(e_in[0] - s_in[0], e_in[1] - s_in[1]) > 0.25:
+            pts.append(e_in)
+        if math.hypot(end_mil[0] - e_in[0], end_mil[1] - e_in[1]) > 0.25:
+            pts.append(end_mil)
+        total_mm = sum(
+            math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) * MIL_TO_MM
+            for i in range(len(pts) - 1)
+        )
+        return (pts, total_mm)
+
+    # 2. Crop to an adaptive corridor around (s_in, e_in) containing both endpoints in one component
+    dist_mil = max(math.hypot(e_in[0] - s_in[0], e_in[1] - s_in[1]), 20.0)
+    p_s = Point(s_in)
+    p_e = Point(e_in)
+    local_poly: Polygon | None = None
+    for mult in (0.6, 1.5, 3.0):
+        pad = max(dist_mil * mult, 120.0)
+        corridor = box(
+            min(s_in[0], e_in[0]) - pad,
+            min(s_in[1], e_in[1]) - pad,
+            max(s_in[0], e_in[0]) + pad,
+            max(s_in[1], e_in[1]) + pad,
+        )
+        cropped = poly.intersection(corridor)
+        comp = _polygon_component_containing(cropped, p_s, p_e)
+        if comp is not None:
+            local_poly = comp
+            break
+    if local_poly is None:
+        local_poly = poly
+
+    prep_local = prep(local_poly.buffer(0.05))
+
+    def _solve_visibility(waypoints: list[tuple[float, float]]) -> list[tuple[float, float]] | None:
+        vg = nx.Graph()
+        n = len(waypoints)
+        for i in range(n):
+            xi, yi = waypoints[i]
+            for j in range(i + 1, n):
+                xj, yj = waypoints[j]
+                if prep_local.covers(LineString([(xi, yi), (xj, yj)])):
+                    vg.add_edge(i, j, weight=math.hypot(xj - xi, yj - yi))
+        if 0 not in vg or 1 not in vg:
+            return None
+        try:
+            idx_path = nx.shortest_path(vg, 0, 1, weight="weight")
+        except nx.NetworkXNoPath:
+            return None
+        return [waypoints[k] for k in idx_path]
+
+    def _extract_inset_vertices(inset_mil: float, focus_corridor: BaseGeometry | None) -> list[tuple[float, float]]:
+        eroded = local_poly.buffer(-inset_mil)
+        pts_out: list[tuple[float, float]] = []
+        seen_cells: set[tuple[int, int]] = set()
+
+        def _collect_ring(coords: Any) -> None:
+            for xy in coords:
+                x, y = float(xy[0]), float(xy[1])
+                key = (round(x / 3.0), round(y / 3.0))
+                if key in seen_cells:
+                    continue
+                pt = Point(x, y)
+                if focus_corridor is not None and not focus_corridor.covers(pt):
+                    continue
+                if prep_local.covers(pt):
+                    seen_cells.add(key)
+                    pts_out.append((x, y))
+
+        for sub in _iter_polygons(eroded):
+            simp = sub.simplify(3.0, preserve_topology=False)
+            for sp in _iter_polygons(simp):
+                _collect_ring(sp.exterior.coords)
+                for hole in sp.interiors:
+                    _collect_ring(hole.coords)
+        return pts_out
+
+    # Pass A: focused obstacle vertices near the obstructed chord (very fast: typically 15-60 vertices)
+    chord_buf = LineString([s_in, e_in]).buffer(max(dist_mil * 0.45, 90.0))
+    cand_a = _extract_inset_vertices(1.5, chord_buf)
+    if len(cand_a) > 90:
+        cand_a.sort(key=lambda xy: Point(xy).distance(LineString([s_in, e_in])))
+        cand_a = cand_a[:90]
+    inner_path = _solve_visibility([s_in, e_in, *cand_a])
+
+    # Pass B: full local polygon vertices with tighter inset (handles deep U-shaped detours / tight necks)
+    if inner_path is None:
+        cand_b = _extract_inset_vertices(0.5, None)
+        if len(cand_b) > 130:
+            cand_b.sort(key=lambda xy: Point(xy).distance(LineString([s_in, e_in])))
+            cand_b = cand_b[:130]
+        inner_path = _solve_visibility([s_in, e_in, *cand_b])
+
+    # Pass C: interior grid fallback for ultra-narrow winding copper necks
+    if inner_path is None:
+        minx, miny, maxx, maxy = local_poly.bounds
+        step = max(max(maxx - minx, maxy - miny) / 22.0, 4.0)
+        grid_nodes: list[tuple[float, float]] = [s_in, e_in]
+        gx = minx + step * 0.5
+        while gx < maxx:
+            gy = miny + step * 0.5
+            while gy < maxy:
+                if prep_local.covers(Point(gx, gy)):
+                    grid_nodes.append((gx, gy))
+                gy += step
+            gx += step
+        gg = nx.Graph()
+        max_hop = step * 2.2
+        for i, (xi, yi) in enumerate(grid_nodes):
+            for j in range(i + 1, len(grid_nodes)):
+                xj, yj = grid_nodes[j]
+                d = math.hypot(xj - xi, yj - yi)
+                if (i < 2 or d <= max_hop) and prep_local.covers(LineString([(xi, yi), (xj, yj)])):
+                    gg.add_edge(i, j, weight=d)
+        if 0 in gg and 1 in gg:
+            try:
+                idx_path = nx.shortest_path(gg, 0, 1, weight="weight")
+                # Shortcut redundant collinear/visible hops along the grid path
+                pruned = [grid_nodes[idx_path[0]]]
+                cur = 0
+                while cur < len(idx_path) - 1:
+                    nxt = len(idx_path) - 1
+                    while nxt > cur + 1:
+                        if prep_local.covers(LineString([grid_nodes[idx_path[cur]], grid_nodes[idx_path[nxt]]])):
+                            break
+                        nxt -= 1
+                    pruned.append(grid_nodes[idx_path[nxt]])
+                    cur = nxt
+                inner_path = pruned
+            except nx.NetworkXNoPath:
+                inner_path = None
+
+    if not inner_path:
+        return None
+
+    # Assemble complete polyline including exact original terminal centers
+    full_pts: list[tuple[float, float]] = [start_mil]
+    for pt in inner_path:
+        if math.hypot(pt[0] - full_pts[-1][0], pt[1] - full_pts[-1][1]) > 0.25:
+            full_pts.append(pt)
+    if math.hypot(end_mil[0] - full_pts[-1][0], end_mil[1] - full_pts[-1][1]) > 0.25:
+        full_pts.append(end_mil)
+
+    total_mm = sum(
+        math.hypot(full_pts[i + 1][0] - full_pts[i][0], full_pts[i + 1][1] - full_pts[i][1]) * MIL_TO_MM
+        for i in range(len(full_pts) - 1)
+    )
+    return (full_pts, total_mm)
 
 
 def _build_net_graph(model: BoardModel, net_name: str) -> _NetGraph:
@@ -81,6 +283,7 @@ def _build_net_graph(model: BoardModel, net_name: str) -> _NetGraph:
     g = nx.Graph()
     coords: dict[str, tuple[float, float]] = {}
     pour_islands_by_node: dict[str, set[str]] = {}
+    island_polys: dict[str, tuple[Polygon, PreparedGeometry]] = {}
 
     # Collect per-layer terminal geometries for fast STRtree intersection matching
     layer_nodes: dict[int, list[tuple[str, BaseGeometry, tuple[float, float]]]] = {}
@@ -161,22 +364,21 @@ def _build_net_graph(model: BoardModel, net_name: str) -> _NetGraph:
                 if len(hits) < 2:
                     continue
 
+                prep_poly = prep(poly)
+                island_polys[island_id] = (poly, prep_poly)
+
                 for k in hits:
                     pour_islands_by_node.setdefault(items[k][0], set()).add(island_id)
 
-                # Connect each terminal on this copper island to its k=6 nearest same-island neighbors
-                # (keeps graph sparse O(N log N) while preserving near-exact plane distances).
-                hit_points = [Point(items[k][2][0], items[k][2][1]) for k in hits]
-                island_tree = STRtree(hit_points)
+                # Connect each terminal on this copper island to its k=6 nearest same-island neighbors.
+                # Edges fully covered by `poly` are immediately verified; obstructed chords are marked
+                # provisional and lazily resolved via obstacle-avoiding geodesic routing if chosen!
                 k_neighbors = min(len(hits), 7)
                 for local_i, global_i in enumerate(hits):
                     nid_a, _, xy_a = items[global_i]
                     if len(hits) <= 16:
                         nbr_indices = range(local_i + 1, len(hits))
                     else:
-                        # Query bounding neighborhood via STRtree nearest fallback
-                        nearest_idx = island_tree.query_nearest(hit_points[local_i], max_distance=None)
-                        # Sort candidates by distance and keep k_neighbors
                         dists = sorted(
                             (
                                 math.hypot(xy_a[0] - items[hits[m]][2][0], xy_a[1] - items[hits[m]][2][1]),
@@ -186,20 +388,45 @@ def _build_net_graph(model: BoardModel, net_name: str) -> _NetGraph:
                             if m != local_i
                         )
                         nbr_indices = [m for _, m in dists[:k_neighbors]]
-                        _ = nearest_idx
                     for local_j in nbr_indices:
                         nid_b, _, xy_b = items[hits[local_j]]
                         if nid_a == nid_b:
                             continue
                         dist_mm = math.hypot(xy_a[0] - xy_b[0], xy_a[1] - xy_b[1]) * MIL_TO_MM
-                        if not g.has_edge(nid_a, nid_b) or dist_mm < g[nid_a][nid_b]["weight"]:
-                            g.add_edge(nid_a, nid_b, weight=dist_mm, length_mm=dist_mm, via_hop=0)
+                        s_in = _snap_into_polygon(poly, prep_poly, xy_a)
+                        e_in = _snap_into_polygon(poly, prep_poly, xy_b)
+                        unobstructed = prep_poly.covers(LineString([s_in, e_in]))
+                        if unobstructed:
+                            if not g.has_edge(nid_a, nid_b) or dist_mm < g[nid_a][nid_b]["weight"]:
+                                g.add_edge(
+                                    nid_a,
+                                    nid_b,
+                                    weight=dist_mm,
+                                    length_mm=dist_mm,
+                                    via_hop=0,
+                                    verified_copper=True,
+                                    pour_island=island_id,
+                                    path_mil=[xy_a, xy_b],
+                                )
+                        else:
+                            # Provisional lower-bound edge; resolved strictly inside `poly` if touched by Dijkstra
+                            if not g.has_edge(nid_a, nid_b) or dist_mm < g[nid_a][nid_b]["weight"]:
+                                g.add_edge(
+                                    nid_a,
+                                    nid_b,
+                                    weight=dist_mm,
+                                    length_mm=dist_mm,
+                                    via_hop=0,
+                                    verified_copper=False,
+                                    pour_island=island_id,
+                                )
 
     return _NetGraph(
         net_name=net_name,
         graph=g,
         coords_mil=coords,
         pour_islands_by_node=pour_islands_by_node,
+        island_polys=island_polys,
     )
 
 
@@ -208,58 +435,125 @@ def _shortest_path_metrics(
     src_node: str,
     dst_nodes: list[str],
 ) -> tuple[str | None, float | None, int, list[list[float]]]:
-    """Compute shortest routed distance (mm), via count, and polyline coords to nearest target."""
+    """Compute shortest void-avoiding copper path (mm), via count, and polyline coords to nearest target."""
     if src_node not in net_graph.graph or not dst_nodes:
         return (None, None, 0, [])
 
-    # Fast exact shortcut: if src and a dst share a continuous copper pour island on the same net
-    src_islands = net_graph.pour_islands_by_node.get(src_node, set())
+    g = net_graph.graph
     best_target: str | None = None
     best_weight = float("inf")
     best_path: list[str] = []
+    best_direct_pts: list[tuple[float, float]] | None = None
 
-    try:
-        lengths, paths = nx.single_source_dijkstra(net_graph.graph, src_node, weight="weight")
-    except nx.NetworkXError:
-        return (None, None, 0, [])
+    # Lazy exact refinement: resolve any provisional void-crossing pour edges on the chosen shortest path
+    # into true obstacle-avoiding polygon geodesics until Dijkstra converges on a 100% copper-contained route.
+    for _ in range(24):
+        best_target = None
+        best_weight = float("inf")
+        best_path = []
+        try:
+            lengths, paths = nx.single_source_dijkstra(g, src_node, weight="weight")
+        except nx.NetworkXError:
+            return (None, None, 0, [])
 
-    for dst in dst_nodes:
-        if dst in lengths and lengths[dst] < best_weight:
-            best_weight = float(lengths[dst])
-            best_target = dst
-            best_path = paths[dst]
-
-    # Check direct same-island Euclidean path (in case k-NN mesh slightly zig-zagged across solid pour)
-    if src_islands:
-        sx, sy = net_graph.coords_mil[src_node]
         for dst in dst_nodes:
-            if src_islands & net_graph.pour_islands_by_node.get(dst, set()):
-                dx, dy = net_graph.coords_mil[dst]
-                direct_mm = math.hypot(sx - dx, sy - dy) * MIL_TO_MM
-                if direct_mm < best_weight:
-                    best_weight = direct_mm
+            if dst in lengths and lengths[dst] < best_weight:
+                best_weight = float(lengths[dst])
+                best_target = dst
+                best_path = paths[dst]
+
+        if best_target is None:
+            return (None, None, 0, [])
+
+        refined_any = False
+        for i in range(len(best_path) - 1):
+            u, v = best_path[i], best_path[i + 1]
+            edata = g[u][v]
+            if edata.get("verified_copper", True):
+                continue
+            island_id = edata.get("pour_island")
+            poly_entry = net_graph.island_polys.get(island_id) if isinstance(island_id, str) else None
+            if poly_entry is None:
+                edata["verified_copper"] = True
+                continue
+            poly, prep_poly = poly_entry
+            res_geo = _geodesic_path_in_polygon(
+                poly, prep_poly, net_graph.coords_mil[u], net_graph.coords_mil[v]
+            )
+            if res_geo is None:
+                g.remove_edge(u, v)
+            else:
+                geo_pts, geo_len_mm = res_geo
+                edata["weight"] = geo_len_mm
+                edata["length_mm"] = geo_len_mm
+                edata["path_mil"] = geo_pts
+                edata["verified_copper"] = True
+            refined_any = True
+            break
+
+        if not refined_any:
+            break
+
+    # Also evaluate exact copper-contained geodesic shortcut if src & any dst share a pour island
+    src_islands = net_graph.pour_islands_by_node.get(src_node, set())
+    if src_islands:
+        xy_src = net_graph.coords_mil[src_node]
+        for dst in dst_nodes:
+            shared = src_islands & net_graph.pour_islands_by_node.get(dst, set())
+            if not shared:
+                continue
+            xy_dst = net_graph.coords_mil[dst]
+            if math.hypot(xy_src[0] - xy_dst[0], xy_src[1] - xy_dst[1]) * MIL_TO_MM >= best_weight:
+                continue
+            for isl_id in shared:
+                poly_entry = net_graph.island_polys.get(isl_id)
+                if poly_entry is None:
+                    continue
+                res_geo = _geodesic_path_in_polygon(poly_entry[0], poly_entry[1], xy_src, xy_dst)
+                if res_geo is not None and res_geo[1] < best_weight:
+                    best_weight = res_geo[1]
                     best_target = dst
                     best_path = [src_node, dst]
+                    best_direct_pts = res_geo[0]
 
     if best_target is None:
         return (None, None, 0, [])
 
-    # Reconstruct physical copper length (mm) and unique via hops along path
+    # Reconstruct physical copper length (mm), unique via hops, and full obstacle-avoiding polyline
     phys_len_mm = 0.0
     vias_crossed: set[str] = set()
     coords_mm: list[list[float]] = []
-    for idx, node in enumerate(best_path):
-        xy = net_graph.coords_mil[node]
-        coords_mm.append([round(mil_to_mm(xy[0]), 3), round(mil_to_mm(xy[1]), 3)])
-        if node.startswith("VIA:"):
-            vias_crossed.add(node)
-        if idx > 0:
+
+    def _append_pt(xy: tuple[float, float]) -> None:
+        pt_mm = [round(mil_to_mm(xy[0]), 3), round(mil_to_mm(xy[1]), 3)]
+        if not coords_mm or coords_mm[-1] != pt_mm:
+            coords_mm.append(pt_mm)
+
+    if best_direct_pts is not None:
+        phys_len_mm = best_weight
+        for pt in best_direct_pts:
+            _append_pt(pt)
+    else:
+        for idx, node in enumerate(best_path):
+            if node.startswith("VIA:"):
+                vias_crossed.add(node)
+            if idx == 0:
+                _append_pt(net_graph.coords_mil[node])
+                continue
             prev = best_path[idx - 1]
-            if net_graph.graph.has_edge(prev, node):
-                phys_len_mm += float(net_graph.graph[prev][node].get("length_mm", 0.0))
+            edata = g[prev][node]
+            phys_len_mm += float(edata.get("length_mm", 0.0))
+            stored_pts = edata.get("path_mil")
+            if isinstance(stored_pts, list) and len(stored_pts) >= 2:
+                # Orient stored edge polyline from `prev` -> `node`
+                xy_prev = net_graph.coords_mil[prev]
+                d_fwd = math.hypot(stored_pts[0][0] - xy_prev[0], stored_pts[0][1] - xy_prev[1])
+                d_rev = math.hypot(stored_pts[-1][0] - xy_prev[0], stored_pts[-1][1] - xy_prev[1])
+                ordered = stored_pts if d_fwd <= d_rev else list(reversed(stored_pts))
+                for pt in ordered[1:]:
+                    _append_pt(pt)
             else:
-                px, py = net_graph.coords_mil[prev]
-                phys_len_mm += math.hypot(xy[0] - px, xy[1] - py) * MIL_TO_MM
+                _append_pt(net_graph.coords_mil[node])
 
     return (best_target, round(phys_len_mm, 3), len(vias_crossed), coords_mm)
 
@@ -470,12 +764,26 @@ def check_decoupling_loops(
             is_fake_close = euclid_mm <= max_loop_mm * 0.5 and detour_ratio >= 1.8
             code = "DECOUPLING_FAKE_CLOSE_LOOP" if is_fake_close else "DECOUPLING_LONG_LOOP"
             sev = "error" if total_loop_mm > max_loop_mm * 1.5 else "warning"
-            bounds = (
-                min(pwr_pad.geom.bounds[0], nearest_cap.power_pad.geom.bounds[0]),
-                min(pwr_pad.geom.bounds[1], nearest_cap.power_pad.geom.bounds[1]),
-                max(pwr_pad.geom.bounds[2], nearest_cap.power_pad.geom.bounds[2]),
-                max(pwr_pad.geom.bounds[3], nearest_cap.power_pad.geom.bounds[3]),
-            )
+            xs_mil = [
+                pwr_pad.geom.bounds[0],
+                pwr_pad.geom.bounds[2],
+                nearest_cap.power_pad.geom.bounds[0],
+                nearest_cap.power_pad.geom.bounds[2],
+                nearest_cap.gnd_pad.geom.bounds[0],
+                nearest_cap.gnd_pad.geom.bounds[2],
+            ]
+            ys_mil = [
+                pwr_pad.geom.bounds[1],
+                pwr_pad.geom.bounds[3],
+                nearest_cap.power_pad.geom.bounds[1],
+                nearest_cap.power_pad.geom.bounds[3],
+                nearest_cap.gnd_pad.geom.bounds[1],
+                nearest_cap.gnd_pad.geom.bounds[3],
+            ]
+            for pt_mm in (*pwr_coords, *gnd_coords):
+                xs_mil.append(mm_to_mil(pt_mm[0]))
+                ys_mil.append(mm_to_mil(pt_mm[1]))
+            bounds = (min(xs_mil), min(ys_mil), max(xs_mil), max(ys_mil))
             cx = (pwr_pad.center_mil[0] + nearest_cap.power_pad.center_mil[0]) * 0.5
             cy = (pwr_pad.center_mil[1] + nearest_cap.power_pad.center_mil[1]) * 0.5
 
@@ -499,7 +807,7 @@ def check_decoupling_loops(
                 layer=layer_name(pwr_pad.layer_id),
                 summary=summary_txt,
                 location_mm={"x": round(mil_to_mm(cx), 3), "y": round(mil_to_mm(cy), 3)},
-                roi_mm=make_roi_mm_from_bounds_mil(bounds, pad_mm=4.0, min_span_mm=10.0),
+                roi_mm=make_roi_mm_from_bounds_mil(bounds, pad_mm=2.5, min_span_mm=10.0),
                 entities={
                     "ic_refdes": ic.refdes,
                     "ic_device": ic.device_name,
