@@ -8,14 +8,21 @@ from collections import Counter
 from collections.abc import Iterable
 
 import networkx as nx
-from shapely.geometry import GeometryCollection, LineString, MultiLineString, Point
+from shapely.geometry import (
+    GeometryCollection,
+    LineString,
+    MultiLineString,
+    MultiPolygon,
+    Point,
+    Polygon,
+)
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import linemerge, unary_union
 from shapely.strtree import STRtree
 
 from pcb_eye.analyzers.models import AnalyzerResult, Finding, make_roi_mm_from_bounds_mil
 from pcb_eye.analyzers.summary import ordered_copper_stackup
-from pcb_eye.geometry.spatial_ir import BoardModel, PadGeom, ViaGeom
+from pcb_eye.geometry.spatial_ir import BoardModel, PadGeom, TrackGeom, ViaGeom
 from pcb_eye.parser.layers import LayerId, layer_name
 from pcb_eye.parser.models import MIL_TO_MM, mil_to_mm, mm_to_mil
 
@@ -68,15 +75,32 @@ def _iter_linestrings(geom: BaseGeometry | None) -> Iterable[LineString]:
             yield from _iter_linestrings(sub)
 
 
+def _iter_polygons(geom: BaseGeometry | None) -> list[Polygon]:
+    if geom is None or geom.is_empty:
+        return []
+    if isinstance(geom, Polygon):
+        return [geom]
+    if isinstance(geom, (MultiPolygon, GeometryCollection)):
+        out: list[Polygon] = []
+        for sub in geom.geoms:
+            out.extend(_iter_polygons(sub))
+        return out
+    return []
+
+
 _CONNECT_TOL_MIL = 2.0
 
 
 def _build_net_plane_graph(
     model: BoardModel,
     net_name: str,
-    pour_nets_by_layer: dict[int, dict[str, BaseGeometry]],
+    pour_islands_by_layer: dict[int, dict[str, list[tuple[str, Polygon]]]],
 ) -> nx.Graph:
-    """Build a physical copper connectivity graph for one reference net with `PLANE:<lid>` anchors."""
+    """Build a physical copper connectivity graph for one reference net with per-island `ISLAND:<lid>:<idx>` anchors.
+
+    Disconnected copper islands on the same layer and same net receive distinct graph nodes so an
+    isolated island cannot silently satisfy reference-plane continuity.
+    """
     g = nx.Graph()
     all_copper = model.copper_layers or [LayerId.TOP, LayerId.BOTTOM]
     layer_nodes: dict[int, list[tuple[str, BaseGeometry, tuple[float, float]]]] = {}
@@ -123,32 +147,38 @@ def _build_net_plane_graph(
                 if not g.has_edge(nid_a, nid_b) or d_mm < g[nid_a][nid_b]["weight"]:
                     g.add_edge(nid_a, nid_b, weight=d_mm)
 
-        plane_geom = pour_nets_by_layer.get(lid, {}).get(net_name)
-        if plane_geom is not None and not plane_geom.is_empty:
-            plane_node = f"PLANE:{lid}"
-            g.add_node(plane_node)
-            plane_probe = plane_geom.buffer(_CONNECT_TOL_MIL)
-            for k in tree.query(plane_probe, predicate="intersects"):
+        for island_id, poly in pour_islands_by_layer.get(lid, {}).get(net_name, []):
+            g.add_node(island_id)
+            island_probe = poly.buffer(_CONNECT_TOL_MIL)
+            for k in tree.query(island_probe, predicate="intersects"):
                 nid = items[int(k)][0]
-                g.add_edge(nid, plane_node, weight=0.0)
+                g.add_edge(nid, island_id, weight=0.0)
 
     return g
 
 
-def _pad_to_plane_stub_mm(
+def _node_to_islands_stub_mm(
     net_graph: nx.Graph,
-    pad: PadGeom,
-    target_plane_layer: int,
+    src_node: str,
+    target_island_ids: set[str],
 ) -> float | None:
-    """Return shortest physical copper length (mm) from `pad` to the `target_plane_layer` pour, or None if unconnected."""
-    src = f"PAD:{pad.record_id}"
-    dst = f"PLANE:{target_plane_layer}"
-    if src not in net_graph or dst not in net_graph:
+    """Return shortest copper length (mm) from `src_node` to any island in `target_island_ids`, or None."""
+    if src_node not in net_graph or not target_island_ids:
+        return None
+    valid_targets = [tid for tid in target_island_ids if tid in net_graph]
+    if not valid_targets:
         return None
     try:
-        return float(nx.shortest_path_length(net_graph, src, dst, weight="weight"))
-    except nx.NetworkXNoPath:
+        lengths = nx.single_source_dijkstra_path_length(net_graph, src_node, weight="weight")
+    except nx.NetworkXError:
         return None
+    best: float | None = None
+    for tid in valid_targets:
+        if tid in lengths:
+            d = float(lengths[tid])
+            if best is None or d < best:
+                best = d
+    return best
 
 
 def _adjacent_reference_layer(
@@ -185,9 +215,10 @@ def check_return_path(
     stackup = ordered_copper_stackup(model.copper_layers)
     regexes = _compile_patterns(net_patterns)
 
-    # Build unified reference copper geometry and per-net pour geometries per layer
+    # Build unified reference copper geometry, per-net pour unions, and per-island polygons per layer
     pour_union_by_layer: dict[int, BaseGeometry] = {}
     pour_nets_by_layer: dict[int, dict[str, BaseGeometry]] = {}
+    pour_islands_by_layer: dict[int, dict[str, list[tuple[str, Polygon]]]] = {}
     for lid in stackup:
         layer_pours = [
             p for p in model.pours if p.layer_id == lid and p.copper_geom is not None and not p.copper_geom.is_empty
@@ -200,6 +231,10 @@ def check_return_path(
             if p.copper_geom is not None:
                 by_net.setdefault(p.net_name or "(unnamed)", []).append(p.copper_geom)
         pour_nets_by_layer[lid] = {net: unary_union(gs) for net, gs in by_net.items()}
+        pour_islands_by_layer[lid] = {
+            net: [(f"ISLAND:{lid}:{net}:{idx}", poly) for idx, poly in enumerate(_iter_polygons(geom))]
+            for net, geom in pour_nets_by_layer[lid].items()
+        }
 
     # Group high-speed tracks by (layer_id, net_name)
     custom_pats = bool(net_patterns)
@@ -363,8 +398,39 @@ def check_return_path(
 
     def _get_plane_graph(rn: str) -> nx.Graph:
         if rn not in plane_graph_cache:
-            plane_graph_cache[rn] = _build_net_plane_graph(model, rn, pour_nets_by_layer)
+            plane_graph_cache[rn] = _build_net_plane_graph(model, rn, pour_islands_by_layer)
         return plane_graph_cache[rn]
+
+    def _sample_active_reference_islands(
+        ref_lid: int,
+        sig_tracks: list[TrackGeom],
+        via_center_mil: tuple[float, float],
+    ) -> dict[str, set[str]]:
+        """Lock onto the specific connected copper island(s) carrying the signal trace's return current."""
+        layer_islands = pour_islands_by_layer.get(ref_lid, {})
+        if not layer_islands:
+            return {}
+        via_collar = Point(via_center_mil).buffer(mm_to_mil(1.5))
+        # Prefer islands directly beneath the actual connected signal trace segment near the via
+        # (prevents an adjacent isolated island across a narrow slot from being misidentified as reference).
+        if sig_tracks:
+            local_sig = unary_union([t.centerline for t in sig_tracks]).intersection(via_collar)
+            if not local_sig.is_empty:
+                sig_probe = local_sig.buffer(4.0)
+                by_trace: dict[str, set[str]] = {}
+                for rn, islands in layer_islands.items():
+                    hits = {isl_id for isl_id, poly in islands if poly.intersects(sig_probe)}
+                    if hits:
+                        by_trace[rn] = hits
+                if by_trace:
+                    return by_trace
+        # Fallback to 1.5 mm collar around the via when local trace is over an anti-pad void
+        by_collar: dict[str, set[str]] = {}
+        for rn, islands in layer_islands.items():
+            hits = {isl_id for isl_id, poly in islands if poly.intersects(via_collar)}
+            if hits:
+                by_collar[rn] = hits
+        return by_collar
 
     max_cap_stub_mm = max(stitch_radius_mm * 3.0, 8.0)
     checked_transitions = 0
@@ -375,12 +441,15 @@ def check_return_path(
             continue
         via_probe = via.geom.buffer(6.0)
         connected_layers: list[int] = []
+        tracks_on_layer: dict[int, list[TrackGeom]] = {}
         for lid in stackup:
             t_idx = model.tracks_by_layer.get(lid)
             if t_idx is None:
                 continue
-            if any(t.net_name == via.net_name for t in t_idx.query_geom(via_probe)):
+            hits = [t for t in t_idx.query_geom(via_probe) if t.net_name == via.net_name]
+            if hits:
                 connected_layers.append(lid)
+                tracks_on_layer[lid] = hits
         if len(connected_layers) < 2:
             continue
 
@@ -398,14 +467,11 @@ def check_return_path(
             if ref_a is None or ref_b is None or ref_a == ref_b:
                 continue
 
-            # Sample reference plane nets in a 1.5mm collar around the via (clears anti-pad hole)
-            ref_probe = Point(via.center_mil).buffer(mm_to_mil(1.5))
-            nets_a = {
-                rn for rn, rg in pour_nets_by_layer.get(ref_a, {}).items() if rg.intersects(ref_probe)
-            }
-            nets_b = {
-                rn for rn, rg in pour_nets_by_layer.get(ref_b, {}).items() if rg.intersects(ref_probe)
-            }
+            # Identify exact connected reference copper island(s) under the signal on ref_a and ref_b
+            active_islands_a = _sample_active_reference_islands(ref_a, tracks_on_layer.get(la, []), via.center_mil)
+            active_islands_b = _sample_active_reference_islands(ref_b, tracks_on_layer.get(lb, []), via.center_mil)
+            nets_a = set(active_islands_a.keys())
+            nets_b = set(active_islands_b.keys())
             if not nets_a or not nets_b:
                 continue
 
@@ -416,16 +482,19 @@ def check_return_path(
 
             if shared_ref_nets:
                 # Same reference net on two distinct physical layers -> need a nearby return stitching via
-                # that physically contacts BOTH reference planes' copper pours!
+                # connected to the SIGNAL'S ACTUAL REFERENCE ISLANDS on BOTH ref_a and ref_b!
                 nearest_dist_mm: float | None = None
                 for rn in shared_ref_nets:
-                    pour_a = pour_nets_by_layer.get(ref_a, {}).get(rn)
-                    pour_b = pour_nets_by_layer.get(ref_b, {}).get(rn)
-                    if pour_a is None or pour_b is None:
+                    isl_a = active_islands_a.get(rn, set())
+                    isl_b = active_islands_b.get(rn, set())
+                    if not isl_a or not isl_b:
                         continue
+                    grn = _get_plane_graph(rn)
                     for sv in vias_by_net.get(rn, []):
-                        sv_probe = sv.geom.buffer(_CONNECT_TOL_MIL)
-                        if not (pour_a.intersects(sv_probe) and pour_b.intersects(sv_probe)):
+                        sv_node = f"VIA:{sv.record_id}"
+                        st_a = _node_to_islands_stub_mm(grn, sv_node, isl_a)
+                        st_b = _node_to_islands_stub_mm(grn, sv_node, isl_b)
+                        if st_a is None or st_b is None or (st_a + st_b) > max_cap_stub_mm:
                             continue
                         d_mm = math.hypot(sv.center_mil[0] - via.center_mil[0], sv.center_mil[1] - via.center_mil[1]) * MIL_TO_MM
                         if nearest_dist_mm is None or d_mm < nearest_dist_mm:
@@ -434,7 +503,7 @@ def check_return_path(
                     continue
 
                 ref_net_label = min(shared_ref_nets)
-                dist_txt = f"{nearest_dist_mm:.2f} mm" if nearest_dist_mm is not None else "none connected to both planes"
+                dist_txt = f"{nearest_dist_mm:.2f} mm" if nearest_dist_mm is not None else "none connected to both reference islands"
                 hint = (
                     f"Place a '{ref_net_label}' return stitching via within {stitch_radius_mm:.1f} mm of "
                     f"signal via ({vx_mm}, {vy_mm}) mm to couple {layer_name(ref_a)} and {layer_name(ref_b)}."
@@ -470,19 +539,23 @@ def check_return_path(
                 raw_findings.append((sev_rank["warning"], 1, -(nearest_dist_mm or 99.0), finding))
             else:
                 # Distinct reference nets (e.g. Inner1 GND -> Inner2 5V) -> need a nearby bridging decoupling cap
-                # whose two pads are PHYSICALLY CONNECTED via copper/vias to BOTH reference planes!
+                # whose two pads connect to the SIGNAL'S ACTUAL REFERENCE ISLANDS on BOTH ref_a and ref_b!
                 na, nb = min(nets_a), min(nets_b)
                 nearest_cap_mm: float | None = None
                 nearest_cap_ref: str | None = None
                 unconnected_nearby_caps: list[str] = []
                 for net_x in nets_a:
                     for net_y in nets_b:
+                        isl_a = active_islands_a.get(net_x, set())
+                        isl_b = active_islands_b.get(net_y, set())
+                        if not isl_a or not isl_b:
+                            continue
                         gx = _get_plane_graph(net_x)
                         gy = _get_plane_graph(net_y)
                         for cref, (cx, cy), pad_map in bridging_caps.get(frozenset({net_x, net_y}), []):
                             d_mm = math.hypot(cx - via.center_mil[0], cy - via.center_mil[1]) * MIL_TO_MM
-                            stub_a = _pad_to_plane_stub_mm(gx, pad_map[net_x], ref_a)
-                            stub_b = _pad_to_plane_stub_mm(gy, pad_map[net_y], ref_b)
+                            stub_a = _node_to_islands_stub_mm(gx, f"PAD:{pad_map[net_x].record_id}", isl_a)
+                            stub_b = _node_to_islands_stub_mm(gy, f"PAD:{pad_map[net_y].record_id}", isl_b)
                             if stub_a is None or stub_b is None or (stub_a + stub_b) > max_cap_stub_mm:
                                 if d_mm <= stitch_radius_mm and cref not in unconnected_nearby_caps:
                                     unconnected_nearby_caps.append(cref)

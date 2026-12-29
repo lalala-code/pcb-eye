@@ -158,6 +158,81 @@ def test_return_path_ref_plane_change_requires_physical_cap_connectivity() -> No
     assert not [f for f in res_conn.findings if f.code == "RETURN_PATH_REF_PLANE_CHANGE"]
 
 
+def test_return_path_isolated_copper_island_still_flags_both_cap_and_stitch_via() -> None:
+    """Bridging cap or stitching via tied only to an isolated same-layer copper island must NOT silence alerts."""
+    from shapely.geometry import Point, box
+
+    # Case A: Bridging cap connected to an isolated Inner1(GND) copper island separated by a slot
+    raw_cap = _make_4layer_transition_epcb2(
+        inner2_net="5V", signal_net="SPI_CLK", add_bridging_cap=True, connect_bridging_cap=True
+    )
+    raw_cap = raw_cap.replace('"x":525,"y":500', '"x":525,"y":560')
+    for vx in (525, 575):
+        raw_cap = raw_cap.replace(f'"centerX":{vx},"centerY":500', f'"centerX":{vx},"centerY":560')
+    model_cap = build_board_model(parse_epcb2_text(raw_cap))
+    for pour in model_cap.pours:
+        for via in model_cap.vias:
+            if via.net_name != pour.net_name and pour.copper_geom is not None:
+                pour.copper_geom = pour.copper_geom.difference(Point(via.center_mil).buffer(18))
+        if pour.net_name == "GND" and pour.copper_geom is not None:
+            # Slice a vertical slot isolating the right-side island containing C1's GND via (x=575)
+            pour.copper_geom = pour.copper_geom.difference(box(535, -5, 560, 1005))
+    res_cap = check_return_path(model_cap, stitch_radius_mm=2.5)
+    assert any(f.code == "RETURN_PATH_REF_PLANE_CHANGE" for f in res_cap.findings)
+
+    # Case B: Same-net GND stitching via placed in an isolated Inner1(GND) island just 0.7mm away
+    raw_st = _make_4layer_transition_epcb2(
+        inner2_net="GND", signal_net="USB_DP", add_gnd_stitch_via=True
+    )
+    model_st = build_board_model(parse_epcb2_text(raw_st))
+    for pour in model_st.pours:
+        if pour.layer_id == 15 and pour.copper_geom is not None:
+            # Narrow slot at x=512..528 isolates stitch via at x=540 from signal trace on x=200..500!
+            pour.copper_geom = pour.copper_geom.difference(box(512, -5, 528, 1005))
+    res_st = check_return_path(model_st, stitch_radius_mm=2.5)
+    assert any(f.code == "RETURN_PATH_MISSING_STITCH_VIA" for f in res_st.findings)
+
+
+def test_decoupling_unrouted_ground_emits_error_and_blocks_fake_loop() -> None:
+    """Open GND return pad must emit DECOUPLING_UNROUTED_GROUND and never fabricate closed-loop metrics."""
+    base = (
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","client":"1f0f511a4641034c","uuid":"81ace96648894616"}|\n'
+        '{"type":"META","ticket":1,"id":"META"}||{"board":"b100000000000001","parent":"p100000000000001","title":"OpenGndTest","source":"","zIndex":0}|\n'
+        '{"type":"BOARD","ticket":2,"id":"BOARD"}||{"path":[["R",0,1000,1000,1000,0,0]]}|\n'
+        '{"type":"LAYER","ticket":2,"id":"[\\"LAYER\\",1]"}||{"layerId":1,"layerType":"TOP","layerName":"Top","use":true,"show":true,"locked":false,"activeColor":"#ff0000","activateTransparency":1,"inactiveColor":"#ff0000","inactiveTransparency":1}|\n'
+        '{"type":"LAYER","ticket":2,"id":"[\\"LAYER\\",2]"}||{"layerId":2,"layerType":"BOTTOM","layerName":"Bottom","use":true,"show":true,"locked":false,"activeColor":"#0000ff","activateTransparency":1,"inactiveColor":"#0000ff","inactiveTransparency":1}|\n'
+        '{"type":"COMPONENT","ticket":3,"id":"comp_u1"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"x":200,"y":300,"angle":0,"attrs":{},"footprintPrimitives":true}|\n'
+        '{"type":"ATTR","ticket":3,"id":"comp_u1_fp"}||{"parentId":"comp_u1","layerId":3,"x":null,"y":null,"key":"Footprint","value":"fp_ic3","keyVisible":false,"valueVisible":false,"fontFamily":"default","fontSize":40,"strokeWidth":6,"bold":false,"italic":false,"origin":"LEFT_BOTTOM","angle":0,"reverse":false,"expansion":0,"mirror":false,"locked":false,"zIndex":null}|\n'
+        '{"type":"ATTR","ticket":3,"id":"comp_u1_des"}||{"parentId":"comp_u1","layerId":3,"x":200,"y":360,"key":"Designator","value":"U1","keyVisible":false,"valueVisible":true,"fontFamily":"default","fontSize":35,"strokeWidth":6,"bold":false,"italic":false,"origin":"CENTER_MIDDLE","angle":0,"reverse":false,"expansion":0,"mirror":false,"locked":false,"zIndex":null}|\n'
+        '{"type":"PAD_NET","ticket":3,"id":"[\\"PAD_NET\\",\\"comp_u1\\",\\"1\\",\\"p1\\"]"}||{"padNet":"3V3","padLen":0}|\n'
+        '{"type":"PAD_NET","ticket":3,"id":"[\\"PAD_NET\\",\\"comp_u1\\",\\"2\\",\\"p2\\"]"}||{"padNet":"GND","padLen":0}|\n'
+        '{"type":"PAD_NET","ticket":3,"id":"[\\"PAD_NET\\",\\"comp_u1\\",\\"3\\",\\"p3\\"]"}||{"padNet":"IO","padLen":0}|\n'
+        '{"type":"COMPONENT","ticket":4,"id":"comp_c1"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"x":200,"y":400,"angle":0,"attrs":{},"footprintPrimitives":true}|\n'
+        '{"type":"ATTR","ticket":4,"id":"comp_c1_fp"}||{"parentId":"comp_c1","layerId":3,"x":null,"y":null,"key":"Footprint","value":"fp_cap2","keyVisible":false,"valueVisible":false,"fontFamily":"default","fontSize":40,"strokeWidth":6,"bold":false,"italic":false,"origin":"LEFT_BOTTOM","angle":0,"reverse":false,"expansion":0,"mirror":false,"locked":false,"zIndex":null}|\n'
+        '{"type":"ATTR","ticket":4,"id":"comp_c1_des"}||{"parentId":"comp_c1","layerId":3,"x":225,"y":460,"key":"Designator","value":"C1","keyVisible":false,"valueVisible":true,"fontFamily":"default","fontSize":35,"strokeWidth":6,"bold":false,"italic":false,"origin":"CENTER_MIDDLE","angle":0,"reverse":false,"expansion":0,"mirror":false,"locked":false,"zIndex":null}|\n'
+        '{"type":"PAD_NET","ticket":4,"id":"[\\"PAD_NET\\",\\"comp_c1\\",\\"1\\",\\"cp1\\"]"}||{"padNet":"3V3","padLen":0}|\n'
+        '{"type":"PAD_NET","ticket":4,"id":"[\\"PAD_NET\\",\\"comp_c1\\",\\"2\\",\\"cp2\\"]"}||{"padNet":"GND","padLen":0}|\n'
+        '{"type":"LINE","ticket":5,"id":"l_3v3"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"3V3","startX":200,"startY":300,"endX":200,"endY":400,"width":8}|\n'
+    )
+    open_epcb2 = base + f"{_FP_IC3}|\n{_FP_CAP2}"
+    res_open = check_decoupling_loops(build_board_model(parse_epcb2_text(open_epcb2)), max_loop_mm=8.0)
+    assert [f.code for f in res_open.findings] == ["DECOUPLING_UNROUTED_GROUND"]
+    assert res_open.findings[0].severity == "error"
+    assert res_open.findings[0].metrics["total_loop_mm"] is None
+    assert res_open.extra["all_measurements"] == []
+
+    # Connecting GND track between U1.2 (200,250) and C1.2 (250,400) closes the loop cleanly (< 8 mm)
+    closed_epcb2 = (
+        base
+        + '{"type":"LINE","ticket":6,"id":"l_gnd"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"GND","startX":200,"startY":250,"endX":250,"endY":400,"width":8}|\n'
+        + f"{_FP_IC3}|\n{_FP_CAP2}"
+    )
+    res_closed = check_decoupling_loops(build_board_model(parse_epcb2_text(closed_epcb2)), max_loop_mm=8.0)
+    assert not res_closed.findings
+    assert len(res_closed.extra["all_measurements"]) == 1
+    assert res_closed.extra["all_measurements"][0]["total_loop_mm"] > 5.0
+
+
 def test_decoupling_loop_area_inductance_and_shared_cap() -> None:
     """Decoupling analyzer reports loop_area_mm2, estimated_inductance_nh, fix_hint, and DECOUPLING_SHARED_CAP."""
     epcb2 = (

@@ -717,21 +717,90 @@ def check_decoupling_loops(
         gnd_coords: list[list[float]] = []
         gnd_target_pad_num: str | None = None
         same_gnd_ic_pads = [p for p in ic_gnd_pads if p.net_name == nearest_cap.gnd_net]
-        if same_gnd_ic_pads and nearest_cap.gnd_net in graphs:
-            gnd_dst, g_len, g_vias, g_pts = _shortest_path_metrics(
-                graphs[nearest_cap.gnd_net],
-                f"PAD:{nearest_cap.gnd_pad.record_id}",
-                [f"PAD:{p.record_id}" for p in same_gnd_ic_pads],
-            )
-            if gnd_dst is not None and g_len is not None:
-                gnd_len_mm = g_len
-                gnd_vias = g_vias
-                gnd_coords = g_pts
-                gpad = pads_by_id.get(gnd_dst.removeprefix("PAD:"))
-                gnd_target_pad_num = gpad.pad_num if gpad else None
-            else:
-                # Fallback Euclidean estimate when GND pad isn't routed yet
-                gnd_len_mm = euclid_mm
+        if ic_gnd_pads:
+            gnd_dst: str | None = None
+            g_len: float | None = None
+            g_vias = 0
+            g_pts: list[list[float]] = []
+            if same_gnd_ic_pads and nearest_cap.gnd_net in graphs:
+                gnd_dst, g_len, g_vias, g_pts = _shortest_path_metrics(
+                    graphs[nearest_cap.gnd_net],
+                    f"PAD:{nearest_cap.gnd_pad.record_id}",
+                    [f"PAD:{p.record_id}" for p in same_gnd_ic_pads],
+                )
+            if gnd_dst is None or g_len is None:
+                # Open ground return -> MUST emit DECOUPLING_UNROUTED_GROUND and refuse fake closed-loop metrics!
+                xs_u = [
+                    pwr_pad.geom.bounds[0],
+                    pwr_pad.geom.bounds[2],
+                    nearest_cap.power_pad.geom.bounds[0],
+                    nearest_cap.power_pad.geom.bounds[2],
+                    nearest_cap.gnd_pad.geom.bounds[0],
+                    nearest_cap.gnd_pad.geom.bounds[2],
+                ]
+                ys_u = [
+                    pwr_pad.geom.bounds[1],
+                    pwr_pad.geom.bounds[3],
+                    nearest_cap.power_pad.geom.bounds[1],
+                    nearest_cap.power_pad.geom.bounds[3],
+                    nearest_cap.gnd_pad.geom.bounds[1],
+                    nearest_cap.gnd_pad.geom.bounds[3],
+                ]
+                for pt_mm in pwr_coords:
+                    xs_u.append(mm_to_mil(pt_mm[0]))
+                    ys_u.append(mm_to_mil(pt_mm[1]))
+                u_bounds = (min(xs_u), min(ys_u), max(xs_u), max(ys_u))
+                fix_gnd = (
+                    f"Route copper or place a '{nearest_cap.gnd_net}' via connecting "
+                    f"{nearest_cap.comp.refdes}.{nearest_cap.gnd_pad.pad_num} directly to "
+                    f"{ic.refdes}'s ground return pin(s)."
+                )
+                finding = Finding(
+                    finding_id="",
+                    category="decoupling",
+                    severity="error",
+                    code="DECOUPLING_UNROUTED_GROUND",
+                    layer=layer_name(nearest_cap.gnd_pad.layer_id),
+                    summary=(
+                        f"IC {pin_label} ({rail}) -> {nearest_cap.comp.refdes}: power path is routed "
+                        f"({pwr_len_mm:.2f} mm), but capacitor ground pad {nearest_cap.comp.refdes}.{nearest_cap.gnd_pad.pad_num} "
+                        f"({nearest_cap.gnd_net}) has NO routed copper return path to {ic.refdes} ground pin(s)."
+                    ),
+                    location_mm={
+                        "x": round(mil_to_mm(nearest_cap.gnd_pad.center_mil[0]), 3),
+                        "y": round(mil_to_mm(nearest_cap.gnd_pad.center_mil[1]), 3),
+                    },
+                    roi_mm=make_roi_mm_from_bounds_mil(u_bounds, pad_mm=2.5, min_span_mm=10.0),
+                    entities={
+                        "ic_refdes": ic.refdes,
+                        "ic_device": ic.device_name,
+                        "ic_pad_num": pwr_pad.pad_num,
+                        "power_net": rail,
+                        "gnd_net": nearest_cap.gnd_net,
+                        "cap_refdes": nearest_cap.comp.refdes,
+                        "cap_power_pad_num": nearest_cap.power_pad.pad_num,
+                        "cap_gnd_pad_num": nearest_cap.gnd_pad.pad_num,
+                    },
+                    metrics={
+                        "power_path_mm": pwr_len_mm,
+                        "gnd_path_mm": None,
+                        "total_loop_mm": None,
+                        "euclidean_mm": euclid_mm,
+                        "power_vias": pwr_vias,
+                        "max_loop_mm": max_loop_mm,
+                        "power_path_coords_mm": pwr_coords,
+                        "gnd_path_coords_mm": [],
+                        "fix_hint": fix_gnd,
+                    },
+                )
+                raw_findings.append((sev_rank["error"], -1000.0, finding))
+                continue
+
+            gnd_len_mm = g_len
+            gnd_vias = g_vias
+            gnd_coords = g_pts
+            gpad = pads_by_id.get(gnd_dst.removeprefix("PAD:"))
+            gnd_target_pad_num = gpad.pad_num if gpad else None
 
         total_loop_mm = round(pwr_len_mm + gnd_len_mm, 3)
         total_vias = pwr_vias + gnd_vias

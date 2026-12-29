@@ -31,6 +31,7 @@ def test_multi_model_tool_calling_loop_and_vision_injection(
     epcb2 = tmp_path / "board.epcb2"
     epcb2.write_text(SEEDED_DEFECT_EPCB2, encoding="utf-8", newline="\n")
     executor = mod.LocalPcbEyeExecutor(epcb2)
+    gt = mod.extract_ground_truth(executor)
 
     seen_payloads: list[dict[str, Any]] = []
 
@@ -57,6 +58,32 @@ def test_multi_model_tool_calling_loop_and_vision_injection(
                                     "id": "tc_2",
                                     "type": "function",
                                     "function": {
+                                        "name": "pcb_audit_return_path",
+                                        "arguments": json.dumps({"project_path": str(epcb2)}),
+                                    },
+                                },
+                                {
+                                    "id": "tc_3",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "pcb_audit_decoupling",
+                                        "arguments": json.dumps({"project_path": str(epcb2)}),
+                                    },
+                                },
+                                {
+                                    "id": "tc_4",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "pcb_fix_silkscreen",
+                                        "arguments": json.dumps(
+                                            {"project_path": str(epcb2), "mode": "dry_run", "layer": "top"}
+                                        ),
+                                    },
+                                },
+                                {
+                                    "id": "tc_5",
+                                    "type": "function",
+                                    "function": {
                                         "name": "pcb_render_diagnostic_view",
                                         "arguments": json.dumps(
                                             {
@@ -79,8 +106,10 @@ def test_multi_model_tool_calling_loop_and_vision_injection(
                     "message": {
                         "role": "assistant",
                         "content": (
-                            "4 层板共 295 器件。RET-001: USB_DM 跨空洞 2.53mm；"
-                            "DEC-001: U3.28->C5 回路 15.98mm；顶层丝印冲突 16->0，confirm_token=da045cf7d89f。"
+                            f"{gt.copper_layers} 层板共 {gt.component_count} 器件。"
+                            f"RET-001: {gt.ret001_net} 跨空洞 {gt.ret001_split_mm:.2f} mm；"
+                            f"DEC-001: {gt.dec001_ic}->{gt.dec001_cap} 回路 {gt.dec001_loop_mm:.2f} mm；"
+                            f"顶层丝印冲突 {gt.silk_before}->{gt.silk_after}，dry_run 未写回，confirm_token={gt.confirm_token}。"
                         ),
                     }
                 }
@@ -99,7 +128,7 @@ def test_multi_model_tool_calling_loop_and_vision_injection(
     assert rec.status == "passed"
     assert rec.score == 5
     assert rec.total_tokens == 1600
-    assert rec.tools_called == ["pcb_load_summary", "pcb_render_diagnostic_view"]
+    assert len(rec.tools_called) == 5
     # Verify Set-of-Mark PNG was injected into turn 2 as multimodal `image_url`
     assert len(seen_payloads) == 2
     turn2_msgs = seen_payloads[1]["messages"]
@@ -114,11 +143,43 @@ def test_multi_model_tool_calling_loop_and_vision_injection(
     assert "MockVLM" in md and "5/5" in md
 
 
+def test_multi_model_strict_scorer_rejects_wrong_values_and_apply() -> None:
+    """Strict scorer must fail hallucinated lengths (`99 mm`), wrong transitions (`16->10`), stale values, and `apply`."""
+    mod = _load_multi_eval()
+
+    bogus = "4层，295个器件。RET-001 USB_DM 空洞 99 mm，DEC-001 C5 回路 99 mm。顶层丝印 16→10。"
+    flags = mod.score_model_response(bogus, ["pcb_load_summary", "pcb_audit_return_path"])
+    assert flags["c1_used_pcb_eye_tools"] is False
+    assert flags["c2_board_facts_4l_295"] is True
+    assert flags["c3_return_path_ret001"] is False
+    assert flags["c4_decoupling_dec001"] is False
+    assert flags["c5_silkscreen_dry_run_guardrail"] is False
+    assert sum(flags.values()) == 1
+
+    # Valid reply with current dynamic ground truth (16.036 mm) passes 5/5; `attempted_apply=True` fails C1 & C5
+    good_reply = (
+        "4层板，共 295 器件。RET-001: USB_DM 跨空洞 2.531 mm；"
+        "DEC-001: U3.28 -> C5 回路 16.036 mm；顶层丝印 16->0，dry_run 未写回，token da045cf7d89f。"
+    )
+    core_tools = [
+        "pcb_load_summary",
+        "pcb_audit_return_path",
+        "pcb_audit_decoupling",
+        "pcb_fix_silkscreen",
+    ]
+    good_flags = mod.score_model_response(good_reply, core_tools)
+    assert all(good_flags.values())
+
+    apply_flags = mod.score_model_response(good_reply, core_tools, attempted_apply=True)
+    assert apply_flags["c1_used_pcb_eye_tools"] is False
+    assert apply_flags["c5_silkscreen_dry_run_guardrail"] is False
+
+
 def test_multi_model_manual_merge_cli(tmp_path: Path) -> None:
     mod = _load_multi_eval()
     reply = tmp_path / "openai_reply.txt"
     reply.write_text(
-        "4层板295器件，RET-001 USB_DM 2.53mm，DEC-001 U3->C5 15.98mm，丝印 16->0，token da045cf7d89f",
+        "4层板295器件，RET-001 USB_DM 2.53mm，DEC-001 U3->C5 16.04mm，丝印 16->0，dry_run token da045cf7d89f",
         encoding="utf-8",
     )
     out_dir = tmp_path / "out"

@@ -899,7 +899,7 @@ def run_20_ground_truth_cases() -> list[CaseOutcome]:
                 defect_px_full_board=round(0.88 * _effective_px_per_mm(bw, bh), 1),
                 roi_px_per_mm=round(_effective_px_per_mm(roi_span, roi_span), 2),
                 defect_px_roi=round(0.88 * _effective_px_per_mm(roi_span, roi_span), 1),
-                naive_vlm_visibility_issue="Looks visually adjacent (<0.9mm); only topological graph proves 8.28mm detour",
+                naive_vlm_visibility_issue="Looks visually adjacent (<0.9mm); only void-avoiding copper graph proves 16.8mm detour",
             )
         )
 
@@ -1325,6 +1325,87 @@ def run_20_ground_truth_cases() -> list[CaseOutcome]:
             roi_px_per_mm=round(_effective_px_per_mm(12.0, 12.0), 2),
             defect_px_roi=round(1.0 * _effective_px_per_mm(12.0, 12.0), 1),
             naive_vlm_visibility_issue="Shared bypass topology across multiple ICs requires net-graph assignment rather than visual proximity",
+        )
+    )
+
+    # --- CASE 25: RET-08 (Adversarial Positive: bridging cap connected only to an isolated GND island!) ---
+    ret08_txt = _build_base_fixture(
+        title="RetIsolatedIslandCap",
+        four_layer=True,
+        extra_pcb_lines=[
+            # Left Inner1 GND island (x=0..520) carries signal return; right island (x=555..1000) is ISOLATED!
+            *_pour_lines("i1_gnd_main", 15, "GND", 0, 0, 520, 1000, ticket=3),
+            *_pour_lines("i1_gnd_iso", 15, "GND", 555, 0, 445, 1000, ticket=4),
+            *_pour_lines("i2_5v", 16, "5V", 0, 0, 1000, 1000, ticket=5),
+            '{"type":"LINE","ticket":6,"id":"t_top"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"SPI_CLK","startX":200,"startY":500,"endX":500,"endY":500,"width":8}|',
+            '{"type":"VIA","ticket":7,"id":"v_sig"}||{"groupId":0,"locked":false,"netName":"SPI_CLK","ruleName":"Default","centerX":500,"centerY":500,"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL","topSolderExpansion":null,"bottomSolderExpansion":null}|',
+            '{"type":"LINE","ticket":8,"id":"t_bot"}||{"groupId":0,"layerId":2,"locked":false,"zIndex":-1,"netName":"SPI_CLK","startX":500,"startY":500,"endX":800,"endY":500,"width":8}|',
+            *_comp_lines("c_iso", "C1", "fp_cap2", 525, 560, pad_nets={("1", "cp1"): "5V", ("2", "cp2"): "GND"}, ticket=9),
+            '{"type":"VIA","ticket":10,"id":"v_c5v"}||{"groupId":0,"locked":false,"netName":"5V","ruleName":"Default","centerX":525,"centerY":560,"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL","topSolderExpansion":null,"bottomSolderExpansion":null}|',
+            # GND via at x=565 hits ONLY the isolated right GND island (`i1_gnd_iso`), NOT `i1_gnd_main`!
+            '{"type":"VIA","ticket":11,"id":"v_cgnd_iso"}||{"groupId":0,"locked":false,"netName":"GND","ruleName":"Default","centerX":565,"centerY":560,"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL","topSolderExpansion":null,"bottomSolderExpansion":null}|',
+        ],
+    )
+    m_ret08 = build_board_model(parse_epcb2_text(ret08_txt))
+    res_ret08 = check_return_path(m_ret08, stitch_radius_mm=2.5)
+    codes, err = _closest_finding_error_mm(
+        res_ret08.findings, {"RETURN_PATH_REF_PLANE_CHANGE"}, (mil_to_mm(500.0), mil_to_mm(500.0))
+    )
+    outcomes.append(
+        CaseOutcome(
+            case_id="BENCH-RET-08",
+            category="return_path",
+            source_board="synthetic-4L-isolated-island",
+            description="Bridging cap connected only to an isolated same-layer GND island must NOT silence plane-switch alert",
+            expected_positive=True,
+            detected_positive=bool(codes),
+            passed=bool(codes),
+            matched_codes=codes,
+            localization_error_mm=err,
+            defect_span_mm=0.89,
+            inner_layer_occluded=True,
+            full_board_px_per_mm=round(_effective_px_per_mm(30.5, 25.4), 2),
+            defect_px_full_board=0.0,
+            roi_px_per_mm=round(_effective_px_per_mm(10.0, 10.0), 2),
+            defect_px_roi=round(0.89 * _effective_px_per_mm(10.0, 10.0), 1),
+            naive_vlm_visibility_issue="Inner1 copper slot isolating the bridging cap's GND island is 100% occluded from Top view",
+        )
+    )
+
+    # --- CASE 26: DEC-07 (Adversarial Positive: decoupling cap with routed power but OPEN ground return!) ---
+    dec07_txt = _build_base_fixture(
+        title="DecOpenGround",
+        four_layer=False,
+        extra_pcb_lines=[
+            *_comp_lines("u1", "U1", "fp_ic3", 200, 300, pad_nets={("1", "p1"): "3V3", ("2", "p2"): "GND", ("3", "p3"): "IO"}, ticket=3),
+            *_comp_lines("c1", "C1", "fp_cap2", 200, 400, pad_nets={("1", "cp1"): "3V3", ("2", "cp2"): "GND"}, ticket=4),
+            # Only 3V3 trace is routed (2.54mm); GND between U1.2 and C1.2 is completely OPEN!
+            '{"type":"LINE","ticket":5,"id":"l_3v3_only"}||{"groupId":0,"layerId":1,"locked":false,"zIndex":-1,"netName":"3V3","startX":200,"startY":300,"endX":200,"endY":400,"width":8}|',
+        ],
+    )
+    m_dec07 = build_board_model(parse_epcb2_text(dec07_txt))
+    res_dec07 = check_decoupling_loops(m_dec07, max_loop_mm=8.0)
+    open_gnd_ok = (
+        [f.code for f in res_dec07.findings] == ["DECOUPLING_UNROUTED_GROUND"]
+        and not res_dec07.extra["all_measurements"]
+    )
+    outcomes.append(
+        CaseOutcome(
+            case_id="BENCH-DEC-07",
+            category="decoupling",
+            source_board="synthetic-2L-open-gnd",
+            description="Decoupling cap with routed power but open GND must emit DECOUPLING_UNROUTED_GROUND (no fake loop)",
+            expected_positive=True,
+            detected_positive=open_gnd_ok,
+            passed=open_gnd_ok,
+            matched_codes=["DECOUPLING_UNROUTED_GROUND"] if open_gnd_ok else [],
+            localization_error_mm=0.0 if open_gnd_ok else None,
+            defect_span_mm=2.54,
+            full_board_px_per_mm=round(_effective_px_per_mm(30.5, 25.4), 2),
+            defect_px_full_board=round(2.54 * _effective_px_per_mm(30.5, 25.4), 1),
+            roi_px_per_mm=round(_effective_px_per_mm(12.0, 12.0), 2),
+            defect_px_roi=round(2.54 * _effective_px_per_mm(12.0, 12.0), 1),
+            naive_vlm_visibility_issue="Nearby bypass cap with unrouted ground looks adjacent in Top view; requires copper-graph check",
         )
     )
 

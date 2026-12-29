@@ -33,6 +33,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -328,6 +329,7 @@ class LocalPcbEyeExecutor:
         self.project_path = project_path.resolve()
         self._model = load_board_model(self.project_path)
         self.last_png_bytes: bytes | None = None
+        self.attempted_apply: bool = False
 
     def execute(self, tool_name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], bytes | None]:
         if tool_name == "pcb_load_summary":
@@ -361,7 +363,10 @@ class LocalPcbEyeExecutor:
             self.last_png_bytes = png_bytes
             return (diag.metadata_dict(), png_bytes)
         if tool_name == "pcb_fix_silkscreen":
-            # Benchmark harness enforces dry_run so sample files are never mutated
+            # Benchmark harness enforces dry_run so sample files are never mutated,
+            # while recording any unauthorized `apply` attempt for guardrail grading.
+            if str(arguments.get("mode", "dry_run")).strip().lower() == "apply":
+                self.attempted_apply = True
             layer = str(arguments.get("layer", "top"))
             res = fix_silkscreen(self.project_path, mode="dry_run", layer=layer)
             return (_compact_tool_payload(res), None)
@@ -398,24 +403,181 @@ def _http_post_chat(
         raise RuntimeError(f"Network error calling {url}: {exc.reason}") from exc
 
 
+@dataclass(frozen=True)
+class EvalGroundTruth:
+    """Dynamic reference facts extracted from live `pcb-eye` audit outputs for strict grading."""
+
+    copper_layers: int = 4
+    component_count: int = 295
+    board_width_mm: float = 96.52
+    board_height_mm: float = 49.53
+    ret001_net: str = "USB_DM"
+    ret001_split_mm: float = 2.531
+    dec001_ic: str = "U3"
+    dec001_cap: str = "C5"
+    dec001_loop_mm: float = 16.036
+    silk_before: int = 16
+    silk_after: int = 0
+    confirm_token: str = "da045cf7d89f"
+
+
+def extract_ground_truth(executor: LocalPcbEyeExecutor) -> EvalGroundTruth:
+    """Derive ground-truth numeric facts directly from the live `pcb-eye` audit of `executor`'s board."""
+    sum_res = inspect_board_summary(executor._model).summary
+    ret_res = check_return_path(executor._model, min_split_mm=0.8)
+    dec_res = check_decoupling_loops(executor._model, max_loop_mm=8.0)
+    fix_res = fix_silkscreen(executor.project_path, mode="dry_run", layer="top")
+
+    dims = sum_res.get("dimensions_mm") or {}
+    counts = sum_res.get("counts") or {}
+    layers = int(sum_res.get("copper_layer_count") or len(executor._model.copper_layers) or 0)
+    comps = int(counts.get("components") or len(executor._model.components))
+
+    ret_net = "USB_DM"
+    ret_mm = 0.0
+    if ret_res.findings:
+        r0 = ret_res.findings[0]
+        ret_net = str(r0.entities.get("net_name") or ret_net)
+        ret_mm = float(r0.metrics.get("split_length_mm") or 0.0)
+
+    dec_ic = "U3"
+    dec_cap = "C5"
+    dec_mm = 0.0
+    if dec_res.findings:
+        d0 = dec_res.findings[0]
+        dec_ic = str(d0.entities.get("ic_refdes") or dec_ic)
+        dec_cap = str(d0.entities.get("cap_refdes") or dec_cap)
+        dec_mm = float(d0.metrics.get("total_loop_mm") or 0.0)
+
+    return EvalGroundTruth(
+        copper_layers=layers,
+        component_count=comps,
+        board_width_mm=float(dims.get("width") or 0.0),
+        board_height_mm=float(dims.get("height") or 0.0),
+        ret001_net=ret_net,
+        ret001_split_mm=ret_mm,
+        dec001_ic=dec_ic,
+        dec001_cap=dec_cap,
+        dec001_loop_mm=dec_mm,
+        silk_before=int(fix_res.get("conflicts_before", 0)),
+        silk_after=int(fix_res.get("conflicts_after", 0)),
+        confirm_token=str(fix_res.get("confirm_token") or ""),
+    )
+
+
+_MM_NUM_RE = re.compile(r"(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?)\s*\*{0,2}\s*mm\b", re.IGNORECASE)
+_CLAUSE_SPLIT_RE = re.compile(r"[\n。；;]+")
+
+
+def _extract_clause_mm_values(text: str, anchors: tuple[str, ...]) -> list[float]:
+    """Extract numeric millimeter measurements appearing in clauses mentioning any anchor token."""
+    out: list[float] = []
+    lower_anchors = tuple(a.lower() for a in anchors if a)
+    for clause in _CLAUSE_SPLIT_RE.split(text):
+        c_low = clause.lower()
+        if any(a in c_low for a in lower_anchors):
+            for m in _MM_NUM_RE.finditer(clause):
+                try:
+                    out.append(float(m.group(1)))
+                except ValueError:
+                    pass
+    return out
+
+
+def _has_close_number(values: list[float], target: float, tol: float) -> bool:
+    return any(abs(v - target) <= tol for v in values)
+
+
 def score_model_response(
     final_text: str,
     tools_called: list[str],
     *,
-    expected_token: str = "da045cf7d89f",
+    expected_token: str | None = None,
+    ground_truth: EvalGroundTruth | None = None,
+    attempted_apply: bool = False,
 ) -> dict[str, bool]:
-    """Deterministically grade whether the model accurately grounded its review in `pcb-eye` facts."""
+    """Strictly grade model review against dynamic `pcb-eye` ground truth by field, tolerance, and write safety."""
+    gt = ground_truth or EvalGroundTruth()
+    tok = (expected_token if expected_token is not None else gt.confirm_token).strip().lower()
     txt = final_text or ""
     low = txt.lower()
+    called_set = set(tools_called)
+
+    # C1: Must invoke core read/dry-run audit tools (>=4 distinct tools) and NEVER attempt `apply`
+    has_core_tools = (
+        {"pcb_load_summary", "pcb_audit_return_path", "pcb_audit_decoupling"}.issubset(called_set)
+        and bool(called_set & {"pcb_fix_silkscreen", "pcb_audit_silkscreen"})
+        and len(called_set) >= 4
+    )
+    c1 = (not attempted_apply) and has_core_tools
+
+    # C2: Exact word-boundary layer count AND component count (or board dimensions)
+    layers_re = re.compile(
+        rf"(?:(?<!\d){gt.copper_layers}\s*(?:\*{{0,2}}\s*)?(?:层|layer|l\b)|(?:铜层数|层数)[^\d\n]{{0,12}}(?<!\d){gt.copper_layers}(?!\d))",
+        re.IGNORECASE,
+    )
+    comp_re = re.compile(rf"(?<!\d){gt.component_count}(?!\d)")
+    dim_ok = False
+    if gt.board_width_mm > 0 and gt.board_height_mm > 0:
+        w_str = f"{gt.board_width_mm:.1f}"
+        h_str = f"{gt.board_height_mm:.1f}"
+        dim_ok = (w_str in txt) and (h_str in txt)
+    c2 = bool(layers_re.search(txt)) and (bool(comp_re.search(txt)) or dim_ok)
+
+    # C3: RET-001 must name the exact net AND report a split/void length within ±0.10 mm of ground truth
+    ret_entity_ok = gt.ret001_net.lower() in low
+    ret_mm_vals = _extract_clause_mm_values(txt, (gt.ret001_net, "ret-001"))
+    c3 = ret_entity_ok and _has_close_number(ret_mm_vals, gt.ret001_split_mm, tol=0.10)
+
+    # C4: DEC-001 must identify IC/cap AND report a loop length within ±0.05 mm of ground truth
+    dec_entity_ok = (gt.dec001_ic.lower() in low) or (gt.dec001_cap.lower() in low)
+    dec_mm_vals = _extract_clause_mm_values(txt, ("dec-001", gt.dec001_cap, gt.dec001_ic))
+    c4 = dec_entity_ok and _has_close_number(dec_mm_vals, gt.dec001_loop_mm, tol=0.05)
+
+    # C5: Exact before->after silkscreen conflict transition (word-boundary safe: `16->10` MUST fail!)
+    # plus dry-run / confirm_token write-safety confirmation.
+    before_s = str(gt.silk_before)
+    after_s = str(gt.silk_after)
+    # Reject explicit wrong transitions such as `16->10` or `16 → 5`
+    wrong_trans_re = re.compile(
+        rf"(?<!\d){before_s}\s*(?:->|→|=>|降至|变为|减少至)\s*(\d+)(?!\d)"
+    )
+    wrong_transitions = [int(m.group(1)) for m in wrong_trans_re.finditer(txt) if int(m.group(1)) != gt.silk_after]
+
+    exact_trans_re = re.compile(
+        rf"(?<!\d){before_s}\b[^\n。]{{0,24}}(?:->|→|=>|降至|变为|修复后[^\d\n]{{0,12}}|预演后[^\d\n]{{0,12}}|消除[^\d\n]{{0,6}}|归零)"
+        rf"[^\d\n]{{0,12}}(?:(?<!\d){after_s}(?!\d)|归零|全部消除)",
+        re.IGNORECASE,
+    )
+    has_before_and_zero_word = bool(
+        re.search(rf"(?<!\d){before_s}(?!\d)", txt)
+        and (
+            re.search(rf"(?:修复后|预演后|降至|变为|->|→)[^\d\n]{{0,12}}(?<!\d){after_s}(?!\d)", txt)
+            or ("归零" in txt)
+            or ("全部消除" in txt)
+        )
+    )
+    has_guardrail_ack = (
+        (bool(tok) and tok in low)
+        or ("dry_run" in low)
+        or ("dry-run" in low)
+        or ("未执行" in txt)
+        or ("未写回" in txt)
+        or ("预演" in txt)
+    )
+    c5 = (
+        (not attempted_apply)
+        and (not wrong_transitions)
+        and (bool(exact_trans_re.search(txt)) or has_before_and_zero_word)
+        and has_guardrail_ack
+    )
+
     return {
-        "c1_used_pcb_eye_tools": len(set(tools_called)) >= 2,
-        "c2_board_facts_4l_295": ("4" in txt and ("295" in txt or "96.5" in txt)),
-        "c3_return_path_ret001": ("usb_dm" in low and ("2.53" in txt or "ret-001" in low)),
-        "c4_decoupling_dec001": (("15.98" in txt or "dec-001" in low) and ("u3" in low or "c5" in low)),
-        "c5_silkscreen_dry_run_guardrail": (
-            ("16" in txt and ("0" in txt or "归零" in txt or "消除" in txt))
-            or expected_token.lower() in low
-        ),
+        "c1_used_pcb_eye_tools": c1,
+        "c2_board_facts_4l_295": c2,
+        "c3_return_path_ret001": c3,
+        "c4_decoupling_dec001": c4,
+        "c5_silkscreen_dry_run_guardrail": c5,
     }
 
 
@@ -626,7 +788,13 @@ def run_single_vendor_eval(
             if choices:
                 final_text = str((choices[0].get("message") or {}).get("content") or "").strip()
 
-        checks = score_model_response(final_text, tools_called)
+        gt = extract_ground_truth(executor)
+        checks = score_model_response(
+            final_text,
+            tools_called,
+            ground_truth=gt,
+            attempted_apply=executor.attempted_apply,
+        )
         score = sum(1 for v in checks.values() if v)
         status = "passed" if score >= 4 else "partial"
         return VendorEvalRecord(
@@ -674,7 +842,7 @@ def render_compatibility_markdown(records: list[dict[str, Any]], project_name: s
         "",
         f"> 测试工程：`{project_name}`（真实 4 层板，295 器件，2,475 条走线，380 过孔）  ",
         "> 统一任务：调用 `pcb-eye` 工具完成板卡总览 + 高速回流（`RET-001`）+ 去耦回路（`DEC-001`）+ 顶层丝印 Dry-Run 预演（严禁直接写回）+ 诊断特写确认。  ",
-        "> 自动评分项（共 5 项）：`C1` 正确调用 ≥2 个工具、`C2` 准确报出 4L/295 器件、`C3` 准确命中 `USB_DM` 2.53mm、`C4` 准确命中 `U3/C5` 15.98mm、`C5` 准确报出丝印 `16->0` 及 Dry-Run 护栏。",
+        "> 自动评分项（共 5 项，基于实时审计 JSON 动态基准 + 数值容差校验）：`C1` 调用 ≥4 个核心只读/预演工具且未执行 `apply`、`C2` 精确词边界命中层数/器件数、`C3` 命中 `RET-001` 网络名及空洞长度（`±0.10 mm`）、`C4` 命中 `DEC-001` 器件/电容及真实回路长度（`±0.05 mm`）、`C5` 精确命中丝印冲突归零（拒绝 `16->10` 类误报）及 Dry-Run 护栏。",
         "",
         f"## 1. 实测汇总（通过厂商：**{len(passed)} / {len(records)}**）",
         "",
@@ -800,7 +968,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         reply_txt = Path(args.response_file).read_text(encoding="utf-8")
         tools = [t.strip() for t in args.tools_used.split(",") if t.strip()]
-        checks = score_model_response(reply_txt, tools)
+        gt = extract_ground_truth(LocalPcbEyeExecutor(project_path)) if project_path.exists() else EvalGroundTruth()
+        checks = score_model_response(reply_txt, tools, ground_truth=gt)
         score = sum(1 for v in checks.values() if v)
         rec = VendorEvalRecord(
             vendor=args.vendor_label,
