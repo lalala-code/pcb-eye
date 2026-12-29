@@ -385,8 +385,10 @@ def render_board_image(
             if show_silk_text_labels:
                 for st in texts:
                     cx, cy = mapper.to_px(st.geom.centroid.x, st.geom.centroid.y)
-                    snippet = st.text[:12]
-                    draw.text((cx - 8, cy - 5), snippet, fill=scolor, font=load_font(11, snippet))
+                    snippet = st.text[:14]
+                    f_lbl = load_font(11, snippet)
+                    tw = draw.textlength(snippet, font=f_lbl)
+                    draw.text((cx - tw * 0.5, cy - 5), snippet, fill=scolor, font=f_lbl)
 
     # 8. Crisp board outline on top
     if model.board_outline is not None and not model.board_outline.is_empty:

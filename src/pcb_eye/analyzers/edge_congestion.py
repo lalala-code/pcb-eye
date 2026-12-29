@@ -96,9 +96,11 @@ def analyze_board_edge_and_congestion(
         f.finding_id = f"EDGE-{idx:03d}"
         findings.append(f)
 
-    # 2. Grid-based routing & via congestion hotspot detection
-    bx0, by0, bx1, by1 = model.bounds_mil
+    # 2. Grid-based routing & via congestion hotspot detection (world-aligned grid origin)
+    raw_bx0, raw_by0, bx1, by1 = model.bounds_mil
     cell_mil = mm_to_mil(max(cell_mm, 0.5))
+    bx0 = math.floor(raw_bx0 / cell_mil) * cell_mil
+    by0 = math.floor(raw_by0 / cell_mil) * cell_mil
     cols = max(1, math.ceil((bx1 - bx0) / cell_mil))
     rows = max(1, math.ceil((by1 - by0) / cell_mil))
     scores: list[list[float]] = [[0.0 for _ in range(cols)] for _ in range(rows)]

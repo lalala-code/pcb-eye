@@ -760,3 +760,78 @@ def test_clustered_pour_island_stays_single_connected_component() -> None:
     assert dst == "VIA:vb0"
     assert dist_mm is not None and 22.0 <= dist_mm <= 23.5
     assert len(pts) >= 2
+
+
+def test_fix_silkscreen_on_outlineless_board_has_zero_congestion_regression(tmp_path: Path) -> None:
+    """Boards without a BOARD outline must keep stable fallback bounds & congestion grid when silkscreen moves."""
+    def _rec(rtype: str, rid: str | None, ticket: int, payload: dict) -> str:
+        hdr: dict[str, object] = {"type": rtype, "ticket": ticket}
+        if rid is not None:
+            hdr["id"] = rid
+        return f"{json.dumps(hdr, separators=(',', ':'))}||{json.dumps(payload, separators=(',', ':'))}|"
+
+    # Deliberately omit BOARD outline, include a track + via + silkscreen label colliding with the via on edge
+    lines = [
+        _rec("DOCHEAD", None, 1, {"docType": "PCB", "title": "NO_OUTLINE"}),
+        _rec("LAYER", '["LAYER",1]', 2, {"use": True, "layerId": 1}),
+        _rec("LAYER", '["LAYER",2]', 3, {"use": True, "layerId": 2}),
+        _rec("LINE", "t1", 4, {"layerId": 1, "netName": "NET1", "startX": 100, "startY": 100, "endX": 400, "endY": 100, "width": 10}),
+        _rec("VIA", "v1", 5, {"centerX": 100, "centerY": 100, "viaDiameter": 24, "holeDiameter": 12, "netName": "NET1", "viaType": "NORMAL"}),
+        _rec(
+            "STRING",
+            "s1",
+            6,
+            {
+                "groupId": 0,
+                "layerId": 3,
+                "locked": False,
+                "zIndex": 1,
+                "x": 95,
+                "y": 95,
+                "text": "U1",
+                "fontFamily": "default",
+                "fontSize": 45,
+                "strokeWidth": 6,
+                "bold": False,
+                "italic": False,
+                "origin": "LEFT_BOTTOM",
+                "angle": 0,
+                "reverse": False,
+                "expansion": 0,
+                "mirror": False,
+            },
+        ),
+    ]
+    epcb = tmp_path / "no_outline.epcb2"
+    epcb.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    fx = fix_silkscreen(epcb, mode="dry_run", layer="top")
+    assert fx["conflicts_before"] == 1
+    assert fx["conflicts_after"] == 0
+    assert fx["full_audit_diff"]["non_silkscreen_regression"] is False
+    assert fx["status"] == "dry_run_ready"
+
+
+def test_board_outline_stitches_open_poly_segments_and_subtracts_mounting_holes() -> None:
+    """Open POLY(layer=11) board edges + CIRCLE mounting holes must stitch into one board body with cutouts."""
+    def _rec(rtype: str, rid: str | None, ticket: int, payload: dict) -> str:
+        hdr: dict[str, object] = {"type": rtype, "ticket": ticket}
+        if rid is not None:
+            hdr["id"] = rid
+        return f"{json.dumps(hdr, separators=(',', ':'))}||{json.dumps(payload, separators=(',', ':'))}|"
+
+    # 4 open POLY(layer=11) edges with slight 0.01 mil rounding jitter + 1 CIRCLE mounting hole inside
+    lines = [
+        _rec("DOCHEAD", None, 1, {"docType": "PCB", "title": "OPEN_POLY_OUTLINE"}),
+        _rec("LAYER", '["LAYER",1]', 2, {"use": True, "layerId": 1}),
+        _rec("POLY", "h1", 3, {"layerId": 11, "width": 10, "path": ["CIRCLE", 500, 500, 50]}),
+        _rec("POLY", "e1", 4, {"layerId": 11, "width": 4, "path": [0.0, 0.0, "L", 1000.0, 0.0]}),
+        _rec("POLY", "e2", 5, {"layerId": 11, "width": 4, "path": [1000.008, 0.0, "L", 1000.0, 1000.0]}),
+        _rec("POLY", "e3", 6, {"layerId": 11, "width": 4, "path": [1000.0, 1000.0, "L", 0.0, 1000.0]}),
+        _rec("POLY", "e4", 7, {"layerId": 11, "width": 4, "path": [0.0, 1000.0, "L", 0.0, 0.0]}),
+    ]
+    model = build_board_model(parse_epcb2_text("\n".join(lines)))
+    assert model.board_outline is not None
+    # 1000x1000 mil = 6.4516 cm^2 minus pi*50^2 mil^2 (~0.05 cm^2) => ~6.40 cm^2 (NOT 0.05 cm^2!)
+    assert 6.30 <= model.area_cm2 <= 6.46
+    assert len(getattr(model.board_outline, "interiors", [])) == 1

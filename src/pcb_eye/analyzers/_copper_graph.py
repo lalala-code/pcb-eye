@@ -91,12 +91,16 @@ def wire_planar_track_junctions(
     if layer_pour_polys:
         trk_tree_p = STRtree([t.geom for t, _, _ in layer_tracks])
         for poly in layer_pour_polys:
-            poly_buf = poly.buffer(connect_tol_mil)
-            for t_idx in trk_tree_p.query(poly_buf, predicate="intersects"):
+            for t_idx in trk_tree_p.query(poly, predicate="dwithin", distance=connect_tol_mil):
                 trk, n0, n1 = layer_tracks[int(t_idx)]
-                if poly_buf.covers(Point(coords[n0])) or poly_buf.covers(Point(coords[n1])):
+                if (
+                    poly.distance(Point(coords[n0])) <= connect_tol_mil
+                    or poly.distance(Point(coords[n1])) <= connect_tol_mil
+                ):
                     continue
-                hit = trk.centerline.intersection(poly_buf)
+                hit = trk.centerline.intersection(poly)
+                if hit.is_empty:
+                    hit = trk.geom.buffer(connect_tol_mil).intersection(poly)
                 if hit.is_empty:
                     continue
                 rep = hit.representative_point()

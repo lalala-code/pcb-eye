@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from shapely.geometry import Polygon
+from shapely.prepared import prep
+from shapely.strtree import STRtree
 
 from pcb_eye.analyzers.runner import ALL_CHECKS, run_p0_audit
 from pcb_eye.analyzers.silkscreen import audit_silkscreen
@@ -94,8 +96,9 @@ def _score_candidate_box(
     angle_deg: float,
     model: BoardModel,
     safe_board: Any,
-    live_text_boxes: dict[str, tuple[int, Polygon]],
-    silk_gfx_by_layer: dict[int, list[Any]],
+    prep_safe_board: Any,
+    live_text_boxes: dict[str, tuple[int, Polygon, tuple[float, float, float, float]]],
+    silk_gfx_index_by_layer: dict[int, tuple[list[Any], STRtree]],
 ) -> float:
     """Evaluate multi-objective placement penalty (lower is strictly better)."""
     score = 0.0
@@ -113,15 +116,18 @@ def _score_candidate_box(
                 score += inter.area * _MIL2_TO_MM2 * _W_PAD
 
     # 2. Board outline margin violation
-    if safe_board is not None and not safe_board.contains(cand_box):
+    if safe_board is not None and (prep_safe_board is None or not prep_safe_board.contains(cand_box)):
         outside = cand_box.difference(safe_board)
         if not outside.is_empty:
             score += outside.area * _MIL2_TO_MM2 * _W_EDGE
 
     # 3. Overlap with other live silkscreen labels on the same side (plus 0.15 mm visual breathing margin)
-    cand_text_margin = cand_box.buffer(6.0)
-    for other_id, (other_lid, other_box) in live_text_boxes.items():
+    cand_text_margin = probe
+    cx0, cy0, cx1, cy1 = cand_text_margin.bounds
+    for other_id, (other_lid, other_box, ob) in live_text_boxes.items():
         if other_id == record_id or other_lid != layer_id:
+            continue
+        if cx1 < ob[0] or cx0 > ob[2] or cy1 < ob[1] or cy0 > ob[3]:
             continue
         if cand_box.intersects(other_box):
             inter = cand_box.intersection(other_box)
@@ -138,10 +144,12 @@ def _score_candidate_box(
         if not inter.is_empty:
             score += inter.area * _MIL2_TO_MM2 * _W_VIA
 
-    # 5. Component silkscreen outline graphic overlap (mild preference for open ink)
-    for g in silk_gfx_by_layer.get(layer_id, []):
-        if cand_box.intersects(g):
-            inter = cand_box.intersection(g)
+    # 5. Component silkscreen outline graphic overlap (indexed via STRtree for dense switch/IC boards)
+    gfx_entry = silk_gfx_index_by_layer.get(layer_id)
+    if gfx_entry is not None:
+        gfx_list, gfx_tree = gfx_entry
+        for g_idx in gfx_tree.query(cand_box, predicate="intersects"):
+            inter = cand_box.intersection(gfx_list[int(g_idx)])
             if not inter.is_empty:
                 score += inter.area * _MIL2_TO_MM2 * _W_GFX
 
@@ -359,16 +367,21 @@ def fix_silkscreen(
     comp_by_id: dict[str, ComponentGeom] = {c.record_id: c for c in model_before.components}
 
     safe_board = None
+    prep_safe_board = None
     if model_before.board_outline is not None and not model_before.board_outline.is_empty:
         shrunk = model_before.board_outline.buffer(-mm_to_mil(0.2))
         safe_board = shrunk if not shrunk.is_empty else model_before.board_outline
+        prep_safe_board = prep(safe_board)
 
-    live_boxes: dict[str, tuple[int, Polygon]] = {
-        t.record_id: (t.layer_id, t.geom) for t in model_before.silk_texts
+    live_boxes: dict[str, tuple[int, Polygon, tuple[float, float, float, float]]] = {
+        t.record_id: (t.layer_id, t.geom, t.geom.bounds) for t in model_before.silk_texts
     }
     silk_gfx_by_layer: dict[int, list[Any]] = {}
     for g in model_before.silk_graphics:
         silk_gfx_by_layer.setdefault(g.layer_id, []).append(g.geom)
+    silk_gfx_index_by_layer: dict[int, tuple[list[Any], STRtree]] = {
+        lid: (glist, STRtree(glist)) for lid, glist in silk_gfx_by_layer.items() if glist
+    }
 
     plans: list[SilkMovePlan] = []
     skipped_large: list[dict[str, Any]] = []
@@ -416,8 +429,9 @@ def fix_silkscreen(
             st.angle_deg,
             model_before,
             safe_board,
+            prep_safe_board,
             live_boxes,
-            silk_gfx_by_layer,
+            silk_gfx_index_by_layer,
         )
 
         best_score = base_score
@@ -442,8 +456,9 @@ def fix_silkscreen(
                 ang,
                 model_before,
                 safe_board,
+                prep_safe_board,
                 live_boxes,
-                silk_gfx_by_layer,
+                silk_gfx_index_by_layer,
             )
             if sc < best_score - 1e-3:
                 best_score = sc
@@ -456,7 +471,7 @@ def fix_silkscreen(
             new_payload["x"] = nx
             new_payload["y"] = ny
             new_payload["angle"] = nang
-            live_boxes[rec_id] = (st.layer_id, best_box)
+            live_boxes[rec_id] = (st.layer_id, best_box, best_box.bounds)
             plans.append(
                 SilkMovePlan(
                     record_id=rec_id,

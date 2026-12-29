@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar
 
+from shapely import set_precision
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, unary_union
@@ -290,12 +291,28 @@ def _extract_board_outline(sec: DocumentSection) -> BaseGeometry | None:
         p = rec.payload or {}
         if p.get("layerId") != LayerId.OUTLINE:
             continue
-        geom = decode_complex_polygon(p.get("path"), mode="first_only")
-        if geom is not None and not geom.is_empty:
-            outline_polys.append(geom)
-
-    if outline_polys:
-        return unary_union(outline_polys)
+        raw_path = p.get("path")
+        if not isinstance(raw_path, list) or not raw_path:
+            continue
+        subpaths = raw_path if isinstance(raw_path[0], list) else [raw_path]
+        for sub in subpaths:
+            if not isinstance(sub, list) or not sub:
+                continue
+            head = sub[0]
+            if head in {"R", "CIRCLE"}:
+                geom = decode_single_path(sub, closed=True)
+                if geom is not None and not geom.is_empty and geom.area > 0:
+                    outline_polys.append(geom)
+                continue
+            ln = decode_single_path(sub, closed=False)
+            if isinstance(ln, LineString) and not ln.is_empty:
+                c0, c1 = ln.coords[0], ln.coords[-1]
+                if len(ln.coords) >= 4 and math.hypot(c0[0] - c1[0], c0[1] - c1[1]) <= 1.0:
+                    geom = decode_single_path(sub, closed=True)
+                    if geom is not None and not geom.is_empty and geom.area > 0:
+                        outline_polys.append(geom)
+                else:
+                    outline_lines.append(ln)
 
     for rec in sec.get_records("LINE"):
         p = rec.payload or {}
@@ -321,9 +338,33 @@ def _extract_board_outline(sec: DocumentSection) -> BaseGeometry | None:
             outline_lines.append(LineString(pts))
 
     if outline_lines:
-        polys = list(polygonize(outline_lines))
-        if polys:
-            return unary_union(polys)
+        stitched = list(polygonize(unary_union(outline_lines)))
+        if not stitched:
+            for grid_mil in (0.05, 0.5):
+                snapped = unary_union([set_precision(ln, grid_mil) for ln in outline_lines])
+                stitched = list(polygonize(snapped))
+                if stitched:
+                    break
+        outline_polys.extend(g for g in stitched if not g.is_empty and g.area > 0)
+
+    if outline_polys:
+        # Separate outer board body polygon(s) from strictly interior milled cutouts / mounting holes
+        ordered = sorted(outline_polys, key=lambda g: g.area, reverse=True)
+        outer_parts: list[BaseGeometry] = []
+        cutouts: list[BaseGeometry] = []
+        for poly in ordered:
+            if any(op.contains(poly) for op in outer_parts):
+                cutouts.append(poly)
+            else:
+                outer_parts.append(poly)
+        board_body = unary_union(outer_parts)
+        if cutouts:
+            carved = board_body.difference(unary_union(cutouts))
+            if not carved.is_empty:
+                return carved
+        return board_body
+
+    if outline_lines:
         return unary_union(outline_lines).convex_hull
     return None
 
@@ -1026,20 +1067,23 @@ def build_board_model(doc: BoardDocument) -> BoardModel:
             )
         )
 
-    # Compute overall board bounds in mil
+    # Compute overall board bounds in mil (prefer physical copper over silkscreen when board outline is absent
+    # so silkscreen repositioning never shifts fallback board bounds or congestion grid origins).
     if board_outline is not None and not board_outline.is_empty:
         bounds_mil = board_outline.bounds
     else:
-        all_bounds = [
-            g.bounds
+        copper_geoms = [
+            g
             for g in (
                 [p.geom for p in pads]
                 + [t.geom for t in tracks]
                 + [v.geom for v in vias]
-                + [s.geom for s in silk_texts]
+                + [pr.copper_geom for pr in pours if pr.copper_geom is not None]
             )
             if not g.is_empty
         ]
+        fallback_geoms = copper_geoms or [s.geom for s in silk_texts if not s.geom.is_empty]
+        all_bounds = [g.bounds for g in fallback_geoms]
         if all_bounds:
             bounds_mil = (
                 min(b[0] for b in all_bounds),

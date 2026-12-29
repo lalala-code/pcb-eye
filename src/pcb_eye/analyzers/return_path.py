@@ -164,8 +164,7 @@ def _build_net_plane_graph(
 
         for island_id, poly in islands_on_layer:
             g.add_node(island_id)
-            island_probe = poly.buffer(_CONNECT_TOL_MIL)
-            for k in tree.query(island_probe, predicate="intersects"):
+            for k in tree.query(poly, predicate="dwithin", distance=_CONNECT_TOL_MIL):
                 nid = items[int(k)][0]
                 g.add_edge(nid, island_id, weight=0.0)
 
