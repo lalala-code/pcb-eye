@@ -35,3 +35,25 @@ uv run python benchmarks/run_benchmark.py --out benchmarks/results
 | 丝印自动避让（真实 4 层板） | N/A | **`16 -> 0` 冲突**（100% 消除） | 支持 Dry-Run 对比图 + 自动备份 + SHA-256 精确回滚 |
 | 写回后官方差分校验通过率 | N/A | **100.0%**（3/3 真实工程 `delta=0`） | 严格写入 `PCB` 区段末尾 + `validate-source.js` 护栏 |
 | 500 器件 4 层大板压测 | 上下文严重溢出 / 渲染失真 | **1,130.3 ms**，峰值 **11.55 MB** | 满足 300+ 器件大板秒级响应与低内存目标 |
+
+## 多模型厂商同一任务兼容性评测（`run_multi_model_eval.py`）
+
+使用同一真实 4 层板（`case-03-rev3-4layer`）任务与统一 5 项确定性评分标准，验证不同厂商 LLM/VLM 调用 `pcb-eye` 工具链与 Set-of-Mark 特写图的兼容性（API Key 仅从环境变量或已被 `.gitignore` 忽略的 `.env.local` 读取，绝不写入日志或报告）：
+
+```powershell
+# 1. 在当前终端临时注入已有厂商的 API Key（支持 DeepSeek / Qwen / Qwen-VL / MiniMax / OpenAI / Gemini / GLM / Kimi）
+$env:DEEPSEEK_API_KEY = "sk-..."
+$env:DASHSCOPE_API_KEY = "sk-..."
+$env:MINIMAX_API_KEY = "..."
+
+# 2. 一键自动跑通工具调用 + 视觉复核并生成多厂商报告
+uv run python benchmarks/run_multi_model_eval.py --vendors deepseek,qwen,qwen-vl,minimax
+
+# 3. 合并来自桌面 MCP 客户端（如 OpenAI 客户端 / Cursor / Antigravity）的实测记录
+uv run python benchmarks/run_multi_model_eval.py --merge-manual `
+  --vendor-label "OpenAI (Client MCP)" --model-override "gpt-5" --vision `
+  --response-file out/openai_reply.txt `
+  --tools-used "pcb_load_summary,pcb_audit_return_path,pcb_audit_decoupling,pcb_audit_silkscreen,pcb_render_diagnostic_view,pcb_fix_silkscreen"
+```
+
+运行后自动生成 `benchmarks/results/multi_model_compatibility.md` 与 `benchmarks/results/multi_model_results.json`。

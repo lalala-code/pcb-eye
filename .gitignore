@@ -43,6 +43,11 @@ out/
 reports/
 *.tmp
 
+# Local secrets / API keys (NEVER commit)
+.env
+.env.*
+*.env
+
 # Local / downloaded benchmark samples (reproducible via benchmarks/fetch_samples.py)
 benchmarks/samples/
 scratch/
