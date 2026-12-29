@@ -221,6 +221,19 @@ def _draw_diag_chrome(
         )
 
 
+def _rects_overlap(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+    pad: float = 3.0,
+) -> bool:
+    return not (
+        a[2] + pad <= b[0]
+        or b[2] + pad <= a[0]
+        or a[3] + pad <= b[1]
+        or b[3] + pad <= a[1]
+    )
+
+
 def _draw_som_badge(
     draw: ImageDraw.ImageDraw,
     target_px: tuple[float, float],
@@ -230,15 +243,67 @@ def _draw_som_badge(
     *,
     tag_text: str | None = None,
     offset_idx: int = 0,
+    occupied_rects: list[tuple[float, float, float, float]] | None = None,
 ) -> None:
-    """Draw a high-contrast Set-of-Mark `#N` numbered badge with leader line to `target_px`."""
+    """Draw a high-contrast Set-of-Mark `#N` numbered badge with collision-avoiding leader placement."""
     tx, ty = target_px
-    # Spread offsets cleanly so nearby markers do not collide
+    r = 13
+    font_sm = _load_font(11, tag_text) if tag_text else None
+    pill_w = max(draw.textlength(tag_text, font=font_sm) + 12, 42) if (tag_text and font_sm) else 0.0
+
+    min_x = mapper.pad_left + 18.0
+    max_x = mapper.width_px - 36.0
+    min_y = mapper.pad_top + 18.0
+    max_y = mapper.height_px - 86.0
+
     angles = (-45, -135, 45, 135, -90, 90, 0, 180)
-    ang = math.radians(angles[offset_idx % len(angles)])
-    dist = 28.0 + (offset_idx // len(angles)) * 18.0
-    bx = min(max(tx + math.cos(ang) * dist, mapper.pad_left + 18), mapper.width_px - 36)
-    by = min(max(ty + math.sin(ang) * dist, mapper.pad_top + 18), mapper.height_px - 86)
+    start_k = offset_idx % len(angles)
+    ordered_angles = [angles[(start_k + i) % len(angles)] for i in range(len(angles))]
+    dists = (28.0, 48.0, 70.0, 94.0)
+
+    def _layout_at(cx: float, cy: float) -> tuple[float, float, float, float, tuple[float, float, float, float]]:
+        bx_c = min(max(cx, min_x), max_x)
+        by_c = min(max(cy, min_y), max_y)
+        if pill_w > 0:
+            px_c = bx_c + r + 5.0
+            if px_c + pill_w > mapper.width_px - 10.0:
+                px_c = bx_c - r - 5.0 - pill_w
+            py_c = by_c - 9.0
+            rect = (
+                min(bx_c - r - 2.0, px_c),
+                min(by_c - r - 2.0, py_c),
+                max(bx_c + r + 2.0, px_c + pill_w),
+                max(by_c + r + 2.0, py_c + 18.0),
+            )
+            return (bx_c, by_c, px_c, py_c, rect)
+        rect = (bx_c - r - 2.0, by_c - r - 2.0, bx_c + r + 2.0, by_c + r + 2.0)
+        return (bx_c, by_c, 0.0, 0.0, rect)
+
+    chosen = _layout_at(
+        tx + math.cos(math.radians(ordered_angles[0])) * dists[0],
+        ty + math.sin(math.radians(ordered_angles[0])) * dists[0],
+    )
+    if occupied_rects is not None:
+        best_overlap = float("inf")
+        for dist in dists:
+            found_clear = False
+            for deg in ordered_angles:
+                ang = math.radians(deg)
+                cand = _layout_at(tx + math.cos(ang) * dist, ty + math.sin(ang) * dist)
+                crect = cand[4]
+                ov_count = sum(1 for o in occupied_rects if _rects_overlap(crect, o))
+                if ov_count == 0:
+                    chosen = cand
+                    found_clear = True
+                    break
+                if ov_count < best_overlap:
+                    best_overlap = ov_count
+                    chosen = cand
+            if found_clear:
+                break
+        occupied_rects.append(chosen[4])
+
+    bx, by, pill_x, pill_y, _ = chosen
 
     bg = _BADGE_BG_ERR if severity == "error" else (_BADGE_BG_WARN if severity == "warning" else _BADGE_BG_INFO)
     # Target crosshair dot + leader line
@@ -247,19 +312,11 @@ def _draw_som_badge(
 
     label = f"#{marker_num}"
     font = _load_font(12)
-    r = 13
     draw.ellipse([bx - r - 2, by - r - 2, bx + r + 2, by + r + 2], fill=(0, 0, 0, 230))
     draw.ellipse([bx - r, by - r, bx + r, by + r], fill=bg, outline=(255, 255, 255, 255), width=2)
     draw.text((bx - (7 if marker_num < 10 else 10), by - 7), label, fill=(255, 255, 255, 255), font=font)
 
-    if tag_text:
-        font_sm = _load_font(11, tag_text)
-        pill_x = bx + r + 5
-        pill_y = by - 9
-        text_w = draw.textlength(tag_text, font=font_sm)
-        pill_w = max(text_w + 12, 42)
-        if pill_x + pill_w > mapper.width_px - 10:
-            pill_x = bx - r - 5 - pill_w
+    if tag_text and font_sm is not None:
         draw.rectangle(
             [pill_x, pill_y, pill_x + pill_w, pill_y + 18],
             fill=(14, 18, 26, 230),
@@ -483,9 +540,13 @@ def _render_silkscreen_audit(
     if gfx:
         _draw_filled_geoms_with_holes(canvas, gfx, _SILK_BODY_YELLOW, mapper)
 
-    # Collect record IDs flagged as colliding
+    # Collect ALL record IDs flagged as colliding (not capped to max_markers) so every bad label renders red
     bad_text_ids: set[str] = set()
-    for f in visible_findings:
+    total_in_roi = 0
+    for f in audit_res.findings:
+        fx, fy = mm_to_mil(f.location_mm["x"]), mm_to_mil(f.location_mm["y"])
+        if roi_box.intersects(box(fx - 1.0, fy - 1.0, fx + 1.0, fy + 1.0)):
+            total_in_roi += 1
         tid = f.entities.get("text_record_id")
         if isinstance(tid, str):
             bad_text_ids.add(tid)
@@ -506,8 +567,10 @@ def _render_silkscreen_audit(
         _draw_outline_geoms(draw, [t.geom for t in clean_texts], _SILK_OK_WHITE, mapper, width=2)
         for t in clean_texts:
             cx, cy = mapper.to_px(t.geom.centroid.x, t.geom.centroid.y)
-            snippet = t.text[:12]
-            draw.text((cx - 10, cy - 6), snippet, fill=_SILK_OK_WHITE, font=_load_font(12, snippet))
+            snippet = t.text[:14]
+            font_txt = _load_font(12, snippet)
+            tw = draw.textlength(snippet, font=font_txt)
+            draw.text((cx - tw * 0.5, cy - 6), snippet, fill=_SILK_OK_WHITE, font=font_txt)
 
     if bad_texts:
         _draw_filled_geoms_with_holes(canvas, [t.geom for t in bad_texts], _SILK_BAD_RED_FILL, mapper)
@@ -515,15 +578,18 @@ def _render_silkscreen_audit(
         _draw_outline_geoms(draw, [t.geom for t in bad_texts], _SILK_BAD_RED_EDGE, mapper, width=3)
         for t in bad_texts:
             cx, cy = mapper.to_px(t.geom.centroid.x, t.geom.centroid.y)
-            snippet = t.text[:14]
-            draw.text((cx - 10, cy - 6), snippet, fill=(255, 255, 255, 255), font=_load_font(12, snippet))
+            snippet = t.text[:16]
+            font_txt = _load_font(12, snippet)
+            tw = draw.textlength(snippet, font=font_txt)
+            draw.text((cx - tw * 0.5, cy - 6), snippet, fill=(255, 255, 255, 255), font=font_txt)
 
     if model.board_outline is not None:
         _draw_outline_geoms(draw, [model.board_outline], _DIAG_OUTLINE, mapper, width=2)
 
+    conflict_cnt = max(total_in_roi, len(visible_findings))
     silk_hint = (
-        f"Run 'pcb-eye fix-silkscreen --dry-run' to relocate {len(visible_findings)} colliding silkscreen text(s) into verified free space."
-        if visible_findings
+        f"Run 'pcb-eye fix-silkscreen --dry-run' to relocate {conflict_cnt} colliding silkscreen text(s) into verified free space."
+        if conflict_cnt > 0
         else "No silkscreen collisions in ROI."
     )
     _clip_to_plot_frame(canvas, mapper)
@@ -544,10 +610,20 @@ def _render_silkscreen_audit(
     draw = ImageDraw.Draw(canvas)
 
     markers: list[dict[str, Any]] = []
+    occupied: list[tuple[float, float, float, float]] = []
     for idx, f in enumerate(visible_findings, start=1):
         px = mapper.to_px(mm_to_mil(f.location_mm["x"]), mm_to_mil(f.location_mm["y"]))
         tag = f"{f.entities.get('text') or f.finding_id} ({f.code.replace('SILK_', '')})"
-        _draw_som_badge(draw, px, idx, f.severity, mapper, tag_text=tag, offset_idx=idx - 1)
+        _draw_som_badge(
+            draw,
+            px,
+            idx,
+            f.severity,
+            mapper,
+            tag_text=tag,
+            offset_idx=idx - 1,
+            occupied_rects=occupied,
+        )
         markers.append(
             {
                 "marker": f"#{idx}",
@@ -719,8 +795,11 @@ def _render_return_path_audit(
         action_hint=ret_hint,
     )
     draw = ImageDraw.Draw(canvas)
+    occupied: list[tuple[float, float, float, float]] = []
     for px, idx, sev, tag in badge_specs:
-        _draw_som_badge(draw, px, idx, sev, mapper, tag_text=tag, offset_idx=idx - 1)
+        _draw_som_badge(
+            draw, px, idx, sev, mapper, tag_text=tag, offset_idx=idx - 1, occupied_rects=occupied
+        )
 
     return DiagnosticRenderResult(
         image=canvas,
@@ -890,8 +969,11 @@ def _render_power_loop_audit(
         action_hint=pwr_hint,
     )
     draw = ImageDraw.Draw(canvas)
+    occupied: list[tuple[float, float, float, float]] = []
     for px, idx, sev, tag in badge_specs:
-        _draw_som_badge(draw, px, idx, sev, mapper, tag_text=tag, offset_idx=idx - 1)
+        _draw_som_badge(
+            draw, px, idx, sev, mapper, tag_text=tag, offset_idx=idx - 1, occupied_rects=occupied
+        )
 
     return DiagnosticRenderResult(
         image=canvas,
@@ -1078,8 +1160,11 @@ def _render_congestion_map(
         action_hint=cong_hint,
     )
     draw = ImageDraw.Draw(canvas)
+    occupied: list[tuple[float, float, float, float]] = []
     for px, idx, sev, tag in badge_specs:
-        _draw_som_badge(draw, px, idx, sev, mapper, tag_text=tag, offset_idx=idx - 1)
+        _draw_som_badge(
+            draw, px, idx, sev, mapper, tag_text=tag, offset_idx=idx - 1, occupied_rects=occupied
+        )
 
     return DiagnosticRenderResult(
         image=canvas,

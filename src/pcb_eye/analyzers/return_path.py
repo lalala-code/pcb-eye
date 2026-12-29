@@ -6,6 +6,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Iterable
+from typing import Any
 
 import networkx as nx
 from shapely.geometry import (
@@ -17,7 +18,9 @@ from shapely.geometry import (
     Polygon,
 )
 from shapely.geometry.base import BaseGeometry
-from shapely.ops import linemerge, unary_union
+from shapely.ops import clip_by_rect, linemerge, unary_union
+from shapely.prepared import prep
+from shapely.strtree import STRtree
 
 from pcb_eye.analyzers._copper_graph import wire_planar_track_junctions
 from pcb_eye.analyzers.models import AnalyzerResult, Finding, make_roi_mm_from_bounds_mil
@@ -169,28 +172,27 @@ def _build_net_plane_graph(
     return g
 
 
-def _node_to_islands_stub_mm(
+def _build_island_stub_map(
     net_graph: nx.Graph,
-    src_node: str,
-    target_island_ids: set[str],
-) -> float | None:
-    """Return shortest copper length (mm) from `src_node` to any island in `target_island_ids`, or None."""
-    if src_node not in net_graph or not target_island_ids:
-        return None
+    target_island_ids: frozenset[str],
+    *,
+    cutoff_mm: float | None = None,
+) -> dict[str, float]:
+    """Compute exact shortest copper stub (mm) from every reachable node to `target_island_ids` in one pass.
+
+    Because `net_graph` is undirected, a single reverse multi-source Dijkstra from `target_island_ids`
+    answers O(1) stub queries for thousands of stitching vias and bridging cap pads.
+    """
     valid_targets = [tid for tid in target_island_ids if tid in net_graph]
     if not valid_targets:
-        return None
+        return {}
     try:
-        lengths = nx.single_source_dijkstra_path_length(net_graph, src_node, weight="weight")
+        lengths = nx.multi_source_dijkstra_path_length(
+            net_graph, valid_targets, cutoff=cutoff_mm, weight="weight"
+        )
     except nx.NetworkXError:
-        return None
-    best: float | None = None
-    for tid in valid_targets:
-        if tid in lengths:
-            d = float(lengths[tid])
-            if best is None or d < best:
-                best = d
-    return best
+        return {}
+    return {str(k): float(v) for k, v in lengths.items()}
 
 
 def _adjacent_reference_layer(
@@ -227,17 +229,21 @@ def check_return_path(
     stackup = ordered_copper_stackup(model.copper_layers)
     regexes = _compile_patterns(net_patterns)
 
-    # Build unified reference copper geometry, per-net pour unions, and per-island polygons per layer
+    # Build unified reference copper geometry, per-net pour unions, and per-island STRtrees per layer
     pour_union_by_layer: dict[int, BaseGeometry] = {}
+    prep_pour_union_by_layer: dict[int, Any] = {}
     pour_nets_by_layer: dict[int, dict[str, BaseGeometry]] = {}
     pour_islands_by_layer: dict[int, dict[str, list[tuple[str, Polygon]]]] = {}
+    island_index_by_layer: dict[int, tuple[list[tuple[str, str, Polygon]], STRtree]] = {}
     for lid in stackup:
         layer_pours = [
             p for p in model.pours if p.layer_id == lid and p.copper_geom is not None and not p.copper_geom.is_empty
         ]
         if not layer_pours:
             continue
-        pour_union_by_layer[lid] = unary_union([p.copper_geom for p in layer_pours if p.copper_geom is not None])
+        union_geom = unary_union([p.copper_geom for p in layer_pours if p.copper_geom is not None])
+        pour_union_by_layer[lid] = union_geom
+        prep_pour_union_by_layer[lid] = prep(union_geom)
         by_net: dict[str, list[BaseGeometry]] = {}
         for p in layer_pours:
             if p.copper_geom is not None:
@@ -247,6 +253,13 @@ def check_return_path(
             net: [(f"ISLAND:{lid}:{net}:{idx}", poly) for idx, poly in enumerate(_iter_polygons(geom))]
             for net, geom in pour_nets_by_layer[lid].items()
         }
+        flat_islands: list[tuple[str, str, Polygon]] = [
+            (net, isl_id, poly)
+            for net, items in pour_islands_by_layer[lid].items()
+            for isl_id, poly in items
+        ]
+        if flat_islands:
+            island_index_by_layer[lid] = (flat_islands, STRtree([p for _, _, p in flat_islands]))
 
     # Group high-speed tracks by (layer_id, net_name)
     custom_pats = bool(net_patterns)
@@ -261,6 +274,37 @@ def check_return_path(
     sev_rank = {"error": 0, "warning": 1, "info": 2}
     checked_segments = 0
 
+    # Case B: Exact projection onto reference plane copper -> extract uncovered split spans.
+    # For dense multi-layer motherboards (hundreds/thousands of via anti-pad holes), lazily
+    # partition `ref_copper` into 25 mm (`1000 mil`) spatial tiles via `clip_by_rect` once per
+    # layer so GEOS never re-indexes a 200k-vertex ground plane on every high-speed trace.
+    tiled_ref_cache: dict[int, tuple[float, float, float, dict[tuple[int, int], BaseGeometry]] | None] = {}
+
+    def _get_tiled_ref(lid: int, ref_geom: BaseGeometry) -> tuple[float, float, float, dict[tuple[int, int], BaseGeometry]] | None:
+        if lid in tiled_ref_cache:
+            return tiled_ref_cache[lid]
+        polys = _iter_polygons(ref_geom)
+        hole_cnt = sum(len(p.interiors) for p in polys)
+        if hole_cnt < 80 and len(polys) < 20:
+            tiled_ref_cache[lid] = None
+            return None
+        minx, miny, maxx, maxy = ref_geom.bounds
+        cell_mil = 1000.0
+        nx_c = max(1, int((maxx - minx) // cell_mil) + 1)
+        ny_c = max(1, int((maxy - miny) // cell_mil) + 1)
+        tiles: dict[tuple[int, int], BaseGeometry] = {}
+        for ix in range(nx_c):
+            x0 = minx + ix * cell_mil
+            x1 = x0 + cell_mil
+            for iy in range(ny_c):
+                y0 = miny + iy * cell_mil
+                y1 = y0 + cell_mil
+                sub = clip_by_rect(ref_geom, x0 - 2.0, y0 - 2.0, x1 + 2.0, y1 + 2.0)
+                if sub is not None and not sub.is_empty:
+                    tiles[(ix, iy)] = sub
+        tiled_ref_cache[lid] = (minx, miny, cell_mil, tiles)
+        return tiled_ref_cache[lid]
+
     for (sig_layer, net_name), lines in sorted(tracks_by_layer_net.items()):
         ref_layer = _adjacent_reference_layer(sig_layer, stackup, pour_union_by_layer)
         if ref_layer is None:
@@ -270,12 +314,11 @@ def check_return_path(
         ref_lname = layer_name(ref_layer)
         ref_nets = sorted(pour_nets_by_layer.get(ref_layer, {}).keys())
 
-        merged = linemerge(lines) if len(lines) > 1 else lines[0]
-        merged_lines = list(_iter_linestrings(merged))
-        checked_segments += len(merged_lines)
-
         # Case A: Entire adjacent reference layer has zero copper pour!
         if ref_copper is None or ref_copper.is_empty:
+            merged = linemerge(lines) if len(lines) > 1 else lines[0]
+            merged_lines = list(_iter_linestrings(merged))
+            checked_segments += len(merged_lines)
             total_len_mm = sum(ln.length * MIL_TO_MM for ln in merged_lines)
             if total_len_mm < min_split_mm:
                 continue
@@ -309,25 +352,56 @@ def check_return_path(
             raw_findings.append((sev_rank["error"], 0, -total_len_mm, finding))
             continue
 
-        # Case B: Exact projection onto reference plane copper -> extract uncovered split spans
+        # Fast-path per-segment `prep().covers()` filter: skips 100% solid-referenced segments in O(log N)
+        prep_ref = prep_pour_union_by_layer.get(ref_layer)
+        uncovered_segs = [s for s in lines if prep_ref is None or not prep_ref.covers(s)]
+        if not uncovered_segs:
+            checked_segments += 1
+            continue
+
+        merged = linemerge(uncovered_segs) if len(uncovered_segs) > 1 else uncovered_segs[0]
+        merged_lines = list(_iter_linestrings(merged))
+        checked_segments += len(merged_lines)
+        tiled = _get_tiled_ref(ref_layer, ref_copper)
+
         for ln in merged_lines:
             total_len_mm = ln.length * MIL_TO_MM
-            uncovered = ln.difference(ref_copper)
+            if tiled is None:
+                uncovered = ln.difference(ref_copper)
+            else:
+                minx_t, miny_t, cm_t, tiles_t = tiled
+                bx0, by0, bx1, by1 = ln.bounds
+                ix0, ix1 = int((bx0 - minx_t) // cm_t), int((bx1 - minx_t) // cm_t)
+                iy0, iy1 = int((by0 - miny_t) // cm_t), int((by1 - miny_t) // cm_t)
+                local_tiles = [
+                    tiles_t[(ix, iy)]
+                    for ix in range(ix0, ix1 + 1)
+                    for iy in range(iy0, iy1 + 1)
+                    if (ix, iy) in tiles_t
+                ]
+                if not local_tiles:
+                    uncovered = ln
+                elif len(local_tiles) == 1:
+                    uncovered = ln.difference(local_tiles[0])
+                else:
+                    uncovered = ln.difference(unary_union(local_tiles))
             for gap in _iter_linestrings(uncovered):
                 gap_len_mm = gap.length * MIL_TO_MM
                 if gap_len_mm < min_split_mm:
                     continue
 
                 # Determine whether endpoints of the gap touch different reference nets (plane split)
-                # or sit over an open copper void.
+                # or sit over an open copper void (O(log N) via per-layer island STRtree!).
                 start_pt = gap.interpolate(0.0).buffer(8.0)
                 end_pt = gap.interpolate(gap.length).buffer(8.0)
-                start_nets = {
-                    rn for rn, rg in pour_nets_by_layer.get(ref_layer, {}).items() if rg.intersects(start_pt)
-                }
-                end_nets = {
-                    rn for rn, rg in pour_nets_by_layer.get(ref_layer, {}).items() if rg.intersects(end_pt)
-                }
+                indexed_ref = island_index_by_layer.get(ref_layer)
+                if indexed_ref is not None:
+                    flat_isl, isl_tree = indexed_ref
+                    start_nets = {flat_isl[int(k)][0] for k in isl_tree.query(start_pt, predicate="intersects")}
+                    end_nets = {flat_isl[int(k)][0] for k in isl_tree.query(end_pt, predicate="intersects")}
+                else:
+                    start_nets = set()
+                    end_nets = set()
                 crosses_distinct_planes = bool(start_nets and end_nets and start_nets.isdisjoint(end_nets))
 
                 code = "RETURN_PATH_PLANE_SPLIT" if crosses_distinct_planes else "RETURN_PATH_VOID"
@@ -381,7 +455,7 @@ def check_return_path(
                 raw_findings.append((sev_rank[sev], 0, -gap_len_mm, finding))
 
     # Case C: High-speed signal layer-transition vias -> check reference plane change & stitching vias/caps
-    cap_re = re.compile(r"^C\d+$", re.IGNORECASE)
+    cap_re = re.compile(r"^(?:C|PC|EC|BC)\d+$", re.IGNORECASE)
     pads_by_comp: dict[str, list[PadGeom]] = {}
     for pad in model.pads:
         if pad.component_id:
@@ -404,14 +478,31 @@ def check_return_path(
     for v in model.vias:
         if v.net_name:
             vias_by_net.setdefault(v.net_name, []).append(v)
+    via_tree_by_net: dict[str, STRtree] = {
+        rn: STRtree([Point(v.center_mil) for v in vlist])
+        for rn, vlist in vias_by_net.items()
+        if vlist
+    }
 
-    # Lazy physical copper connectivity graphs per reference net (built only for involved plane nets)
+    # Lazy physical copper connectivity graphs & cached reverse multi-source stub maps per (net, islands)
     plane_graph_cache: dict[str, nx.Graph] = {}
+    island_stub_cache: dict[tuple[str, frozenset[str]], dict[str, float]] = {}
+    max_cap_stub_mm = max(stitch_radius_mm * 3.0, 8.0)
 
     def _get_plane_graph(rn: str) -> nx.Graph:
         if rn not in plane_graph_cache:
             plane_graph_cache[rn] = _build_net_plane_graph(model, rn, pour_islands_by_layer)
         return plane_graph_cache[rn]
+
+    def _get_stub_map(rn: str, target_islands: set[str]) -> dict[str, float]:
+        if not target_islands:
+            return {}
+        key = (rn, frozenset(target_islands))
+        if key not in island_stub_cache:
+            island_stub_cache[key] = _build_island_stub_map(
+                _get_plane_graph(rn), key[1], cutoff_mm=max_cap_stub_mm
+            )
+        return island_stub_cache[key]
 
     def _sample_active_reference_islands(
         ref_lid: int,
@@ -419,9 +510,10 @@ def check_return_path(
         via_center_mil: tuple[float, float],
     ) -> dict[str, set[str]]:
         """Lock onto the specific connected copper island(s) carrying the signal trace's return current."""
-        layer_islands = pour_islands_by_layer.get(ref_lid, {})
-        if not layer_islands:
+        indexed = island_index_by_layer.get(ref_lid)
+        if indexed is None:
             return {}
+        flat_islands, isl_tree = indexed
         via_collar = Point(via_center_mil).buffer(mm_to_mil(1.5))
         # Prefer islands directly beneath the actual connected signal trace segment near the via
         # (prevents an adjacent isolated island across a narrow slot from being misidentified as reference).
@@ -430,21 +522,18 @@ def check_return_path(
             if not local_sig.is_empty:
                 sig_probe = local_sig.buffer(4.0)
                 by_trace: dict[str, set[str]] = {}
-                for rn, islands in layer_islands.items():
-                    hits = {isl_id for isl_id, poly in islands if poly.intersects(sig_probe)}
-                    if hits:
-                        by_trace[rn] = hits
+                for hit_idx in isl_tree.query(sig_probe, predicate="intersects"):
+                    rn, isl_id, _ = flat_islands[int(hit_idx)]
+                    by_trace.setdefault(rn, set()).add(isl_id)
                 if by_trace:
                     return by_trace
         # Fallback to 1.5 mm collar around the via when local trace is over an anti-pad void
         by_collar: dict[str, set[str]] = {}
-        for rn, islands in layer_islands.items():
-            hits = {isl_id for isl_id, poly in islands if poly.intersects(via_collar)}
-            if hits:
-                by_collar[rn] = hits
+        for hit_idx in isl_tree.query(via_collar, predicate="intersects"):
+            rn, isl_id, _ = flat_islands[int(hit_idx)]
+            by_collar.setdefault(rn, set()).add(isl_id)
         return by_collar
 
-    max_cap_stub_mm = max(stitch_radius_mm * 3.0, 8.0)
     checked_transitions = 0
     seen_transition_keys: set[tuple[str, int, int]] = set()
 
@@ -496,16 +585,39 @@ def check_return_path(
                 # Same reference net on two distinct physical layers -> need a nearby return stitching via
                 # connected to the SIGNAL'S ACTUAL REFERENCE ISLANDS on BOTH ref_a and ref_b!
                 nearest_dist_mm: float | None = None
+                stitch_radius_mil = mm_to_mil(stitch_radius_mm)
+                via_pt = Point(via.center_mil)
                 for rn in shared_ref_nets:
                     isl_a = active_islands_a.get(rn, set())
                     isl_b = active_islands_b.get(rn, set())
-                    if not isl_a or not isl_b:
+                    vlist = vias_by_net.get(rn, [])
+                    vtree = via_tree_by_net.get(rn)
+                    if not isl_a or not isl_b or not vlist or vtree is None:
                         continue
-                    grn = _get_plane_graph(rn)
-                    for sv in vias_by_net.get(rn, []):
+                    stubs_a = _get_stub_map(rn, isl_a)
+                    stubs_b = _get_stub_map(rn, isl_b)
+
+                    # Fast local check within stitch_radius_mm via STRtree first
+                    local_idxs = vtree.query(via_pt.buffer(stitch_radius_mil + 1.0), predicate="intersects")
+                    for idx_v in local_idxs:
+                        sv = vlist[int(idx_v)]
                         sv_node = f"VIA:{sv.record_id}"
-                        st_a = _node_to_islands_stub_mm(grn, sv_node, isl_a)
-                        st_b = _node_to_islands_stub_mm(grn, sv_node, isl_b)
+                        st_a = stubs_a.get(sv_node)
+                        st_b = stubs_b.get(sv_node)
+                        if st_a is None or st_b is None or (st_a + st_b) > max_cap_stub_mm:
+                            continue
+                        d_mm = math.hypot(sv.center_mil[0] - via.center_mil[0], sv.center_mil[1] - via.center_mil[1]) * MIL_TO_MM
+                        if nearest_dist_mm is None or d_mm < nearest_dist_mm:
+                            nearest_dist_mm = d_mm
+
+                    if nearest_dist_mm is not None and nearest_dist_mm <= stitch_radius_mm:
+                        break
+
+                    # Only if no local connected stitching via exists, scan remaining connected vias for reporting distance
+                    for sv in vlist:
+                        sv_node = f"VIA:{sv.record_id}"
+                        st_a = stubs_a.get(sv_node)
+                        st_b = stubs_b.get(sv_node)
                         if st_a is None or st_b is None or (st_a + st_b) > max_cap_stub_mm:
                             continue
                         d_mm = math.hypot(sv.center_mil[0] - via.center_mil[0], sv.center_mil[1] - via.center_mil[1]) * MIL_TO_MM
@@ -562,12 +674,12 @@ def check_return_path(
                         isl_b = active_islands_b.get(net_y, set())
                         if not isl_a or not isl_b:
                             continue
-                        gx = _get_plane_graph(net_x)
-                        gy = _get_plane_graph(net_y)
+                        stubs_a = _get_stub_map(net_x, isl_a)
+                        stubs_b = _get_stub_map(net_y, isl_b)
                         for cref, (cx, cy), pad_map in bridging_caps.get(frozenset({net_x, net_y}), []):
                             d_mm = math.hypot(cx - via.center_mil[0], cy - via.center_mil[1]) * MIL_TO_MM
-                            stub_a = _node_to_islands_stub_mm(gx, f"PAD:{pad_map[net_x].record_id}", isl_a)
-                            stub_b = _node_to_islands_stub_mm(gy, f"PAD:{pad_map[net_y].record_id}", isl_b)
+                            stub_a = stubs_a.get(f"PAD:{pad_map[net_x].record_id}")
+                            stub_b = stubs_b.get(f"PAD:{pad_map[net_y].record_id}")
                             if stub_a is None or stub_b is None or (stub_a + stub_b) > max_cap_stub_mm:
                                 if d_mm <= stitch_radius_mm and cref not in unconnected_nearby_caps:
                                     unconnected_nearby_caps.append(cref)

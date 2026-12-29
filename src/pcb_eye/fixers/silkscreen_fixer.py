@@ -118,7 +118,8 @@ def _score_candidate_box(
         if not outside.is_empty:
             score += outside.area * _MIL2_TO_MM2 * _W_EDGE
 
-    # 3. Overlap with other live silkscreen labels on the same side
+    # 3. Overlap with other live silkscreen labels on the same side (plus 0.15 mm visual breathing margin)
+    cand_text_margin = cand_box.buffer(6.0)
     for other_id, (other_lid, other_box) in live_text_boxes.items():
         if other_id == record_id or other_lid != layer_id:
             continue
@@ -126,6 +127,10 @@ def _score_candidate_box(
             inter = cand_box.intersection(other_box)
             if not inter.is_empty:
                 score += inter.area * _MIL2_TO_MM2 * _W_TEXT
+        elif cand_text_margin.intersects(other_box):
+            near = cand_text_margin.intersection(other_box)
+            if not near.is_empty:
+                score += near.area * _MIL2_TO_MM2 * (_W_TEXT * 0.12)
 
     # 4. Via drill hole overlap
     for via in model.vias_index.query_geom(cand_box):

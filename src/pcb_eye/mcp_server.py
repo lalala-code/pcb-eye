@@ -41,6 +41,19 @@ def _load_server_class() -> type[Any]:
             ) from exc
 
 
+def _raise_tool_error(message: str) -> Any:
+    """Raise MCP `ToolError` (so `mcp 2.x` surfaces actionable error text to LLM agents instead of masking it)."""
+    for mod_name in ("mcp.server.mcpserver.exceptions", "mcp.server.fastmcp.exceptions"):
+        try:
+            mod = __import__(mod_name, fromlist=["ToolError"])
+            tool_err = getattr(mod, "ToolError", None)
+            if tool_err is not None:
+                raise tool_err(message)
+        except ImportError:
+            continue
+    raise ValueError(message)
+
+
 def _make_image_and_text_content(meta: dict[str, Any], png_bytes: bytes) -> list[Any]:
     """Build MCP `[TextContent, ImageContent]` compatible with both `mcp 2.x` and `mcp 1.x`."""
     from mcp.types import ImageContent, TextContent
@@ -220,34 +233,37 @@ def create_server() -> Any:
     ) -> list[Any] | dict[str, Any]:
         """Auto-reposition colliding silkscreen labels with dry-run diff preview, backup snapshot, official validation, and optional headless JLCEDA DRC auto-rollback."""
         if mode == "apply" and not confirm_token:
-            raise ValueError(
+            _raise_tool_error(
                 "Safety guardrail: mode='apply' via MCP requires `confirm_token` obtained from a prior mode='dry_run' call."
             )
 
-        if include_preview_image:
-            with tempfile.TemporaryDirectory(prefix="pcb_eye_fix_") as tmp:
-                diff_png = Path(tmp) / "silk_diff.png"
-                res = fix_silkscreen(
-                    project_path,
-                    mode=mode,
-                    confirm_token=confirm_token,
-                    layer=layer,
-                    board_index=board_index,
-                    diff_image_out=diff_png,
-                    verify_drc=verify_drc,
-                )
-                png_bytes = diff_png.read_bytes()
-                res["diff_image"] = None  # returned inline via ImageContent
-            return _make_image_and_text_content(res, png_bytes)
+        try:
+            if include_preview_image:
+                with tempfile.TemporaryDirectory(prefix="pcb_eye_fix_") as tmp:
+                    diff_png = Path(tmp) / "silk_diff.png"
+                    res = fix_silkscreen(
+                        project_path,
+                        mode=mode,
+                        confirm_token=confirm_token,
+                        layer=layer,
+                        board_index=board_index,
+                        diff_image_out=diff_png,
+                        verify_drc=verify_drc,
+                    )
+                    png_bytes = diff_png.read_bytes()
+                    res["diff_image"] = None  # returned inline via ImageContent
+                return _make_image_and_text_content(res, png_bytes)
 
-        return fix_silkscreen(
-            project_path,
-            mode=mode,
-            confirm_token=confirm_token,
-            layer=layer,
-            board_index=board_index,
-            verify_drc=verify_drc,
-        )
+            return fix_silkscreen(
+                project_path,
+                mode=mode,
+                confirm_token=confirm_token,
+                layer=layer,
+                board_index=board_index,
+                verify_drc=verify_drc,
+            )
+        except ValueError as exc:
+            _raise_tool_error(str(exc))
 
     @mcp.tool()
     def pcb_run_official_drc(

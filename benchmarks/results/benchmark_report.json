@@ -25,7 +25,7 @@
       "avg_roi_optical_magnification_x": 3.27,
       "pcb_eye_4l_token_reduction_pct": 99.12,
       "pcb_eye_4l_raw_tokens_est": 1248341,
-      "pcb_eye_4l_compact_tokens_est": 11797
+      "pcb_eye_4l_compact_tokens_est": 11798
     },
     "writeback_guardrail": {
       "real_boards_tested": 3,
@@ -36,8 +36,8 @@
         0
       ]
     },
-    "stress_500comp_total_ms": 1520.2,
-    "stress_500comp_peak_mb": 12.41
+    "stress_500comp_total_ms": 1421.5,
+    "stress_500comp_peak_mb": 12.71
   },
   "real_boards": [
     {
@@ -59,11 +59,11 @@
       "pcb_eye_json_tokens_est": 1600,
       "token_reduction_pct": 95.14,
       "timing_ms": {
-        "parse": 8.1,
-        "ir_build": 37.0,
-        "full_audit": 24.0,
-        "total_audit": 69.1,
-        "diag_render": 33.3
+        "parse": 7.8,
+        "ir_build": 39.4,
+        "full_audit": 19.4,
+        "total_audit": 66.5,
+        "diag_render": 34.6
       },
       "peak_memory_mb": 1.14,
       "findings_by_check": {
@@ -103,14 +103,14 @@
       "raw_lines": 5920,
       "malformed_lines": 0,
       "raw_text_tokens_est": 557001,
-      "pcb_eye_json_tokens_est": 8851,
+      "pcb_eye_json_tokens_est": 8852,
       "token_reduction_pct": 98.41,
       "timing_ms": {
-        "parse": 89.9,
-        "ir_build": 157.1,
-        "full_audit": 1652.9,
-        "total_audit": 1900.0,
-        "diag_render": 925.7
+        "parse": 104.5,
+        "ir_build": 161.4,
+        "full_audit": 892.3,
+        "total_audit": 1158.1,
+        "diag_render": 181.6
       },
       "peak_memory_mb": 19.76,
       "findings_by_check": {
@@ -150,14 +150,14 @@
       "raw_lines": 28631,
       "malformed_lines": 0,
       "raw_text_tokens_est": 1248341,
-      "pcb_eye_json_tokens_est": 11032,
+      "pcb_eye_json_tokens_est": 11033,
       "token_reduction_pct": 99.12,
       "timing_ms": {
-        "parse": 322.3,
-        "ir_build": 1074.8,
-        "full_audit": 2230.1,
-        "total_audit": 3627.2,
-        "diag_render": 827.8
+        "parse": 193.4,
+        "ir_build": 655.4,
+        "full_audit": 1323.9,
+        "total_audit": 2172.6,
+        "diag_render": 364.9
       },
       "peak_memory_mb": 41.56,
       "findings_by_check": {
@@ -712,13 +712,13 @@
         796
       ],
       "timing_ms": {
-        "parse": 50.5,
-        "ir_build": 392.6,
-        "full_audit": 877.7,
-        "render_1024": 199.4,
-        "total": 1520.2
+        "parse": 53.8,
+        "ir_build": 406.7,
+        "full_audit": 777.5,
+        "render_1024": 183.4,
+        "total": 1421.5
       },
-      "peak_memory_mb": 12.41
+      "peak_memory_mb": 12.71
     },
     "edge_resilience": [
       {

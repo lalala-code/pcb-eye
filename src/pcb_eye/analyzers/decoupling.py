@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import math
 import re
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from shapely.geometry import (
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
 from shapely.prepared import PreparedGeometry, prep
+from shapely.strtree import STRtree
 
 from pcb_eye.analyzers._copper_graph import wire_planar_track_junctions
 from pcb_eye.analyzers.models import AnalyzerResult, Finding, make_roi_mm_from_bounds_mil
@@ -27,13 +29,32 @@ from pcb_eye.geometry.spatial_ir import BoardModel, ComponentGeom, PadGeom, Trac
 from pcb_eye.parser.layers import LayerId, layer_name
 from pcb_eye.parser.models import MIL_TO_MM, mil_to_mm, mm_to_mil
 
-_GND_NET_RE = re.compile(r"^(?:A|D|P|S|C|E)?GND\d*$|^VSS\d*$", re.IGNORECASE)
-_PWR_NET_RE = re.compile(
-    r"^(?:\+?\d+(?:\.\d+)?V\d*|V\d+V\d*|3V3|5V|1V8|2V5|12V|24V|VCC\w*|VDD\w*|AVCC\w*|DVCC\w*|AVDD\w*|DVDD\w*|VBUS\w*|VBAT\w*|VIN\w*|PWR\w*)$",
+_GND_NET_RE = re.compile(
+    r"^(?:(?:A|D|P|S|C|E)?GND(?:_[A-Z0-9]+|\d*)|VSS(?:_[A-Z0-9]+|\d*))$",
     re.IGNORECASE,
 )
-_IC_REFDES_RE = re.compile(r"^(?:U|IC)\d+$", re.IGNORECASE)
-_CAP_REFDES_RE = re.compile(r"^C\d+$", re.IGNORECASE)
+_PWR_NET_RE = re.compile(
+    r"^\+?(?:"
+    r"\d+(?:\.\d+)?V\d*(?:[A-Z]|_[A-Z0-9]+)*"
+    r"|V\d+(?:\.\d+)?(?:V\d*|[A-Z]?)(?:_[A-Z0-9]+)*"
+    r"|P\d+V\d+(?:_[A-Z0-9]+)*"
+    r"|(?:A|D)?VCC[A-Z0-9_]*"
+    r"|(?:A|D)?VDD[A-Z0-9_]*"
+    r"|VBUS[A-Z0-9_]*"
+    r"|VBAT[A-Z0-9_]*"
+    r"|VIN[A-Z0-9_]*"
+    r"|VPP[A-Z0-9_]*"
+    r"|VTT[A-Z0-9_]*"
+    r"|PWR[A-Z0-9_]*"
+    r")$",
+    re.IGNORECASE,
+)
+_PWR_EXCLUDE_RE = re.compile(
+    r"(?:^|_)(?:SENSE|FB|EN|ENABLE|PG|PGOOD|GOOD|SW|COMP|REF|VREF|RST|RESET|CLK|DET|ALERT|FAULT|MON|ISEN|CS|GATE|DRV|BST|BOOT)(?:$|_)",
+    re.IGNORECASE,
+)
+_IC_REFDES_RE = re.compile(r"^(?:U|IC|PU)\d+$", re.IGNORECASE)
+_CAP_REFDES_RE = re.compile(r"^(?:C|PC|EC|BC)\d+$", re.IGNORECASE)
 
 _CONNECT_TOL_MIL = 2.0
 _VIA_LENGTH_PENALTY_MM = 0.8  # ~half board thickness + transition inductance equivalent
@@ -49,7 +70,7 @@ def is_power_net(
     cleaned = net_name.strip()
     if not cleaned or is_ground_net(cleaned):
         return False
-    if _PWR_NET_RE.match(cleaned):
+    if _PWR_NET_RE.match(cleaned) and not _PWR_EXCLUDE_RE.search(cleaned):
         return True
     if extra_patterns:
         return any(rx.search(cleaned) for rx in extra_patterns)
@@ -390,56 +411,72 @@ def _build_net_graph(model: BoardModel, net_name: str) -> _NetGraph:
                 for k in hits:
                     pour_islands_by_node.setdefault(items[k][0], set()).add(island_id)
 
-                # Connect each terminal on this copper island to its k=6 nearest same-island neighbors.
+                # Connect each terminal on this copper island to its k=7 nearest same-island neighbors
+                # via Shapely STRtree (O(N log N) even on 15,000+ terminal motherboard ground planes!).
                 # Edges fully covered by `poly` are immediately verified; obstructed chords are marked
                 # provisional and lazily resolved via obstacle-avoiding geodesic routing if chosen!
-                k_neighbors = min(len(hits), 7)
+                k_neighbors = min(len(hits) - 1, 7)
+                snapped_pts = [_snap_into_polygon(poly, prep_poly, items[k][2]) for k in hits]
+                hit_points = [Point(items[k][2]) for k in hits]
+                hit_tree = STRtree(hit_points) if len(hits) > 16 else None
+                minx_p, miny_p, maxx_p, maxy_p = poly.bounds
+                max_span = max(maxx_p - minx_p, maxy_p - miny_p, 100.0)
+
                 for local_i, global_i in enumerate(hits):
                     nid_a, _, xy_a = items[global_i]
                     if len(hits) <= 16:
-                        nbr_indices = range(local_i + 1, len(hits))
+                        nbr_indices = list(range(local_i + 1, len(hits)))
                     else:
-                        dists = sorted(
-                            (
-                                math.hypot(xy_a[0] - items[hits[m]][2][0], xy_a[1] - items[hits[m]][2][1]),
-                                m,
+                        assert hit_tree is not None
+                        ax, ay = xy_a
+                        cand_m: list[int] = []
+                        rad = 120.0
+                        while True:
+                            raw_q = hit_tree.query(box(ax - rad, ay - rad, ax + rad, ay + rad))
+                            cand_m = [int(m) for m in raw_q if int(m) != local_i]
+                            if len(cand_m) >= k_neighbors or rad >= max_span:
+                                break
+                            rad *= 3.0
+                        if len(cand_m) > k_neighbors:
+                            cand_m.sort(
+                                key=lambda m: math.hypot(ax - items[hits[m]][2][0], ay - items[hits[m]][2][1])
                             )
-                            for m in range(len(hits))
-                            if m != local_i
-                        )
-                        nbr_indices = [m for _, m in dists[:k_neighbors]]
+                            nbr_indices = cand_m[:k_neighbors]
+                        else:
+                            nbr_indices = cand_m
+
+                    s_in = snapped_pts[local_i]
                     for local_j in nbr_indices:
                         nid_b, _, xy_b = items[hits[local_j]]
                         if nid_a == nid_b:
                             continue
                         dist_mm = math.hypot(xy_a[0] - xy_b[0], xy_a[1] - xy_b[1]) * MIL_TO_MM
-                        s_in = _snap_into_polygon(poly, prep_poly, xy_a)
-                        e_in = _snap_into_polygon(poly, prep_poly, xy_b)
+                        if g.has_edge(nid_a, nid_b) and dist_mm >= g[nid_a][nid_b]["weight"]:
+                            continue
+                        e_in = snapped_pts[local_j]
                         unobstructed = prep_poly.covers(LineString([s_in, e_in]))
                         if unobstructed:
-                            if not g.has_edge(nid_a, nid_b) or dist_mm < g[nid_a][nid_b]["weight"]:
-                                g.add_edge(
-                                    nid_a,
-                                    nid_b,
-                                    weight=dist_mm,
-                                    length_mm=dist_mm,
-                                    via_hop=0,
-                                    verified_copper=True,
-                                    pour_island=island_id,
-                                    path_mil=[xy_a, xy_b],
-                                )
+                            g.add_edge(
+                                nid_a,
+                                nid_b,
+                                weight=dist_mm,
+                                length_mm=dist_mm,
+                                via_hop=0,
+                                verified_copper=True,
+                                pour_island=island_id,
+                                path_mil=[xy_a, xy_b],
+                            )
                         else:
                             # Provisional lower-bound edge; resolved strictly inside `poly` if touched by Dijkstra
-                            if not g.has_edge(nid_a, nid_b) or dist_mm < g[nid_a][nid_b]["weight"]:
-                                g.add_edge(
-                                    nid_a,
-                                    nid_b,
-                                    weight=dist_mm,
-                                    length_mm=dist_mm,
-                                    via_hop=0,
-                                    verified_copper=False,
-                                    pour_island=island_id,
-                                )
+                            g.add_edge(
+                                nid_a,
+                                nid_b,
+                                weight=dist_mm,
+                                length_mm=dist_mm,
+                                via_hop=0,
+                                verified_copper=False,
+                                pour_island=island_id,
+                            )
 
     return _NetGraph(
         net_name=net_name,
@@ -448,6 +485,45 @@ def _build_net_graph(model: BoardModel, net_name: str) -> _NetGraph:
         pour_islands_by_node=pour_islands_by_node,
         island_polys=island_polys,
     )
+
+
+def _early_exit_dijkstra(
+    g: nx.Graph,
+    src_node: str,
+    dst_set: set[str],
+) -> tuple[str | None, float, list[str]]:
+    """Exact Dijkstra that stops immediately when the first target in `dst_set` is settled.
+
+    Mathematically identical to `nx.single_source_dijkstra` + min over `dst_set`, while avoiding
+    settling tens of thousands of distant nodes on large PC motherboards.
+    """
+    if src_node in dst_set:
+        return (src_node, 0.0, [src_node])
+    dist: dict[str, float] = {src_node: 0.0}
+    parent: dict[str, str] = {}
+    heap: list[tuple[float, str]] = [(0.0, src_node)]
+    adj = g._adj
+
+    while heap:
+        d_u, u = heapq.heappop(heap)
+        if d_u > dist.get(u, float("inf")):
+            continue
+        if u in dst_set:
+            path: list[str] = [u]
+            cur = u
+            while cur in parent:
+                cur = parent[cur]
+                path.append(cur)
+            path.reverse()
+            return (u, d_u, path)
+        for v, edata in adj[u].items():
+            nd = d_u + float(edata.get("weight", 1.0))
+            if nd < dist.get(v, float("inf")):
+                dist[v] = nd
+                parent[v] = u
+                heapq.heappush(heap, (nd, v))
+
+    return (None, float("inf"), [])
 
 
 def _shortest_path_metrics(
@@ -460,27 +536,19 @@ def _shortest_path_metrics(
         return (None, None, 0, [])
 
     g = net_graph.graph
+    dst_set = {d for d in dst_nodes if d in g}
+    if not dst_set:
+        return (None, None, 0, [])
     best_target: str | None = None
     best_weight = float("inf")
     best_path: list[str] = []
     best_direct_pts: list[tuple[float, float]] | None = None
 
-    # Lazy exact refinement: resolve any provisional void-crossing pour edges on the chosen shortest path
-    # into true obstacle-avoiding polygon geodesics until Dijkstra converges on a 100% copper-contained route.
-    for _ in range(24):
-        best_target = None
-        best_weight = float("inf")
-        best_path = []
-        try:
-            lengths, paths = nx.single_source_dijkstra(g, src_node, weight="weight")
-        except nx.NetworkXError:
-            return (None, None, 0, [])
-
-        for dst in dst_nodes:
-            if dst in lengths and lengths[dst] < best_weight:
-                best_weight = float(lengths[dst])
-                best_target = dst
-                best_path = paths[dst]
+    # Lazy exact refinement: resolve provisional void-crossing pour edges along the chosen shortest
+    # path into true obstacle-avoiding polygon geodesics until Dijkstra converges on a live,
+    # 100% copper-contained route.
+    for _ in range(48):
+        best_target, best_weight, best_path = _early_exit_dijkstra(g, src_node, dst_set)
 
         if best_target is None:
             return (None, None, 0, [])
@@ -488,6 +556,9 @@ def _shortest_path_metrics(
         refined_any = False
         for i in range(len(best_path) - 1):
             u, v = best_path[i], best_path[i + 1]
+            if not g.has_edge(u, v):
+                refined_any = True
+                continue
             edata = g[u][v]
             if edata.get("verified_copper", True):
                 continue
@@ -509,10 +580,15 @@ def _shortest_path_metrics(
                 edata["path_mil"] = geo_pts
                 edata["verified_copper"] = True
             refined_any = True
-            break
 
         if not refined_any:
             break
+
+    # Guard against returning a stale path if an edge was removed on the final refinement pass
+    if best_path and any(not g.has_edge(best_path[i], best_path[i + 1]) for i in range(len(best_path) - 1)):
+        best_target, best_weight, best_path = _early_exit_dijkstra(g, src_node, dst_set)
+        if best_target is None:
+            return (None, None, 0, [])
 
     # Also evaluate exact copper-contained geodesic shortcut if src & any dst share a pour island
     src_islands = net_graph.pour_islands_by_node.get(src_node, set())

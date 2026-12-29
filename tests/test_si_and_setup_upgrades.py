@@ -614,3 +614,76 @@ def test_setup_mcp_wheel_fallback_and_quoted_codex_toml(tmp_path: Path) -> None:
     res_codex = generate_mcp_setup("codex", repo_root=non_repo, config_path=codex_cfg, write=True)
     assert res_codex["written"] is False
     assert codex_cfg.read_text(encoding="utf-8") == original
+
+
+def test_discover_project_demotes_cbb_reuse_blocks(tmp_path: Path) -> None:
+    """Reuse blocks declared in `profile.blockSymbols` (e.g. `CBB1.epcb2`) sort after main PCBs."""
+    from pcb_eye.parser import discover_project
+
+    proj_dir = tmp_path / "demo_proj"
+    pcb_dir = proj_dir / "pcb"
+    pcb_dir.mkdir(parents=True)
+    (pcb_dir / "CBB1.epcb2").write_text("", encoding="utf-8")
+    (pcb_dir / "PCB1.epcb2").write_text("", encoding="utf-8")
+    (proj_dir / "demo_proj.eprj3").write_text(
+        json.dumps(
+            {
+                "name": "demo_proj",
+                "profile": {
+                    "blockSymbols": {"blk1": {"title": "CBB1", "docType": 17}},
+                    "pcbs": {"p1": {"title": "PCB1"}, "p2": {"title": "CBB1"}},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    layout = discover_project(proj_dir)
+    assert [p.name for p in layout.pcb_files] == ["PCB1.epcb2", "CBB1.epcb2"]
+
+
+def test_industrial_motherboard_power_and_ground_net_classification() -> None:
+    """Power/ground rail matchers handle +3V3_DUAL/+VCCCORE/GND_AUD while excluding sense/enable pins."""
+    from pcb_eye.analyzers.decoupling import is_ground_net, is_power_net
+
+    for rail in ("+3V3_DUAL", "+5V_DUAL", "+VCCCORE", "+VCCPRIM_1P8V", "+3.3VA", "+VPP", "P3V3_S5", "VDDQ"):
+        assert is_power_net(rail), f"Expected power rail: {rail}"
+    for sig in ("VCC_SENSE", "5V_EN", "3V3_PGOOD", "RT3628_VREF", "USB_DP", "GND", "GND_AUD"):
+        assert not is_power_net(sig), f"Must not misclassify as bulk power rail: {sig}"
+    for gnd in ("GND", "AGND", "DGND", "PGND", "GND_AUD", "GND_USB", "VSS", "VSS_CORE"):
+        assert is_ground_net(gnd), f"Expected ground net: {gnd}"
+
+
+def test_shortest_path_metrics_never_crashes_after_edge_pruning() -> None:
+    """Pruning unreachable provisional pour edges on the final pass must never raise KeyError."""
+    import networkx as nx
+    from shapely.geometry import Polygon
+    from shapely.prepared import prep
+
+    from pcb_eye.analyzers.decoupling import _NetGraph, _shortest_path_metrics
+
+    # Build a synthetic graph with >50 provisional impossible-geodesic parallel bridges + 1 valid fallback
+    g = nx.Graph()
+    coords: dict[str, tuple[float, float]] = {"SRC": (0.0, 0.0), "DST": (200.0, 0.0)}
+    # A tiny 2x2 polygon far away from DST so geodesic between mid->DST fails and prunes edges
+    tiny_poly = Polygon([(0, 0), (5, 0), (5, 5), (0, 5)])
+    island_polys = {"ISL": (tiny_poly, prep(tiny_poly))}
+    for k in range(52):
+        mid = f"M{k}"
+        coords[mid] = (100.0, float(k))
+        g.add_edge("SRC", mid, weight=0.1, length_mm=0.1, verified_copper=True)
+        g.add_edge(mid, "DST", weight=0.1, length_mm=0.1, verified_copper=False, pour_island="ISL")
+    # Valid verified copper fallback path
+    g.add_edge("SRC", "DST", weight=12.5, length_mm=12.5, verified_copper=True)
+
+    ng = _NetGraph(
+        net_name="GND",
+        graph=g,
+        coords_mil=coords,
+        pour_islands_by_node={},
+        island_polys=island_polys,
+    )
+    target, length_mm, vias, pts = _shortest_path_metrics(ng, "SRC", ["DST"])
+    assert target == "DST"
+    assert length_mm is not None and length_mm > 0.0
+    assert vias == 0 and len(pts) >= 2

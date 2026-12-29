@@ -272,9 +272,16 @@ def decode_complex_polygon(
         merged = unary_union(decoded)
         return merged if not merged.is_empty else None
 
-    # `outer_holes`: subtract interior hole cutouts from exterior ring robustly.
+    # `outer_holes`: fast-path direct Polygon(exterior, holes) (O(N) even with thousands of via
+    # anti-pad holes on multi-layer motherboards); fall back to GEOS `.difference()` only if invalid.
     outer = decoded[0]
-    holes = unary_union(decoded[1:])
+    hole_geoms = decoded[1:]
+    if isinstance(outer, Polygon) and all(isinstance(h, Polygon) for h in hole_geoms):
+        direct = Polygon(outer.exterior.coords, [h.exterior.coords for h in hole_geoms])
+        if not direct.is_empty and direct.is_valid:
+            return direct
+
+    holes = unary_union(hole_geoms)
     result = outer.difference(holes)
     if result.is_empty:
         return outer

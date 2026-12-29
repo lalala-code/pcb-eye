@@ -38,6 +38,39 @@ def _iter_project_files(root: Path, pattern: str) -> list[Path]:
     return results
 
 
+def _order_pcb_files_by_manifest(pcb_files: list[Path], project_file: Path | None) -> list[Path]:
+    """Demote reuse-block sub-PCBs (`profile.blockSymbols`, e.g. `CBB1.epcb2`) behind main PCBs."""
+    if len(pcb_files) <= 1 or project_file is None or not project_file.is_file():
+        return pcb_files
+    try:
+        manifest = json.loads(project_file.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return pcb_files
+    if not isinstance(manifest, dict):
+        return pcb_files
+
+    profile = manifest.get("profile")
+    if not isinstance(profile, dict):
+        return pcb_files
+
+    block_symbols = profile.get("blockSymbols")
+    if not isinstance(block_symbols, dict) or not block_symbols:
+        return pcb_files
+
+    block_titles: set[str] = {
+        str(entry.get("title")).strip().lower()
+        for entry in block_symbols.values()
+        if isinstance(entry, dict) and isinstance(entry.get("title"), str) and entry.get("title")
+    }
+    if not block_titles:
+        return pcb_files
+
+    return sorted(
+        pcb_files,
+        key=lambda p: (1 if p.stem.lower() in block_titles else 0, p.name.lower(), str(p)),
+    )
+
+
 def discover_project(target: str | Path) -> ProjectLayout:
     """Discover `.eprj3`, `.epcb2`, `.esch2`, and `.epan2` files from a path."""
     path = Path(target).expanduser().resolve()
@@ -53,7 +86,7 @@ def discover_project(target: str | Path) -> ProjectLayout:
             return ProjectLayout(
                 root=root,
                 project_file=path,
-                pcb_files=_iter_project_files(root, "*.epcb2"),
+                pcb_files=_order_pcb_files_by_manifest(_iter_project_files(root, "*.epcb2"), path),
                 sch_files=_iter_project_files(root, "*.esch2"),
                 panel_files=_iter_project_files(root, "*.epan2"),
             )
@@ -62,10 +95,11 @@ def discover_project(target: str | Path) -> ProjectLayout:
         )
 
     project_files = sorted(path.glob("*.eprj3"))
+    proj = project_files[0] if project_files else None
     return ProjectLayout(
         root=path,
-        project_file=project_files[0] if project_files else None,
-        pcb_files=_iter_project_files(path, "*.epcb2"),
+        project_file=proj,
+        pcb_files=_order_pcb_files_by_manifest(_iter_project_files(path, "*.epcb2"), proj),
         sch_files=_iter_project_files(path, "*.esch2"),
         panel_files=_iter_project_files(path, "*.epan2"),
     )

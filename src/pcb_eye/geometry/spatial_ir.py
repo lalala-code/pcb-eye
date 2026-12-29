@@ -391,7 +391,7 @@ def _decode_poured_copper(
             for sub in subpaths:
                 line = decode_single_path(sub, closed=False, scale=scale)
                 if line is not None and not line.is_empty:
-                    geoms.append(line.buffer(sw * 0.5, cap_style="round", quad_segs=6))
+                    geoms.append(line.buffer(sw * 0.5, cap_style="round", quad_segs=2))
     if not geoms:
         return None
     merged = unary_union(geoms)
@@ -733,7 +733,7 @@ def build_board_model(doc: BoardDocument) -> BoardModel:
         if math.hypot(ex - sx, ey - sy) < 0.1:
             continue
         cl = LineString([(sx, sy), (ex, ey)])
-        poly = cl.buffer(width * 0.5, cap_style="round", quad_segs=6)
+        poly = cl.buffer(width * 0.5, cap_style="round", quad_segs=4)
         if is_copper_layer(lid):
             tracks.append(
                 TrackGeom(
