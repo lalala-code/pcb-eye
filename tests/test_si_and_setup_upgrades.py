@@ -687,3 +687,76 @@ def test_shortest_path_metrics_never_crashes_after_edge_pruning() -> None:
     assert target == "DST"
     assert length_mm is not None and length_mm > 0.0
     assert vias == 0 and len(pts) >= 2
+
+
+def test_clustered_pour_island_stays_single_connected_component() -> None:
+    """Two >k=7 terminal clusters on opposite ends of ONE solid copper island must stay connected."""
+    import networkx as nx
+
+    from pcb_eye.analyzers.decoupling import _build_net_graph, _shortest_path_metrics
+
+    def _rec(rtype: str, rid: str | None, ticket: int, payload: dict) -> str:
+        hdr: dict[str, object] = {"type": rtype, "ticket": ticket}
+        if rid is not None:
+            hdr["id"] = rid
+        return f"{json.dumps(hdr, separators=(',', ':'))}||{json.dumps(payload, separators=(',', ':'))}|"
+
+    # Build a 2L board with one large solid GND pour spanning x=0..1200 mil, and two dense 10-via clusters
+    # at x=100..136 and x=1000..1036 (>7 nodes each so pure k=7 k-NN would split them into 2 components!).
+    extra_vias = []
+    for k in range(10):
+        extra_vias.append(
+            _rec(
+                "VIA",
+                f"va{k}",
+                20 + k,
+                {
+                    "centerX": 100.0 + k * 4.0,
+                    "centerY": 100.0,
+                    "viaDiameter": 16.0,
+                    "holeDiameter": 8.0,
+                    "netName": "GND",
+                    "viaType": "NORMAL",
+                },
+            )
+        )
+        extra_vias.append(
+            _rec(
+                "VIA",
+                f"vb{k}",
+                40 + k,
+                {
+                    "centerX": 1000.0 + k * 4.0,
+                    "centerY": 100.0,
+                    "viaDiameter": 16.0,
+                    "holeDiameter": 8.0,
+                    "netName": "GND",
+                    "viaType": "NORMAL",
+                },
+            )
+        )
+
+    lines = [
+        _rec("DOCHEAD", None, 1, {"docType": "PCB", "title": "CLUSTER_POUR"}),
+        _rec("LAYER", '["LAYER",1]', 2, {"use": True, "layerId": 1}),
+        _rec("LAYER", '["LAYER",2]', 3, {"use": True, "layerId": 2}),
+        _rec("BOARD", "BOARD", 4, {"path": [["R", 0, 200, 1200, 200, 0, 0]]}),
+        _rec("POUR", "p_gnd", 5, {"layerId": 2, "netName": "GND", "path": [["R", 20, 180, 1160, 160, 0, 0]]}),
+        _rec(
+            "POURED",
+            '["POURED","p_gnd"]',
+            6,
+            {"pourFill": [{"fill": True, "path": [["R", 2, 18, 116, 16, 0, 0]]}]},
+        ),
+        *extra_vias,
+    ]
+    model = build_board_model(parse_epcb2_text("\n".join(lines)))
+    ng = _build_net_graph(model, "GND")
+    via_nodes = [n for n in ng.graph.nodes if n.startswith("VIA:")]
+    assert len(via_nodes) == 20
+    assert nx.number_connected_components(ng.graph.subgraph(via_nodes)) == 1
+
+    dst, dist_mm, _, pts = _shortest_path_metrics(ng, "VIA:va0", ["VIA:vb0"])
+    assert dst == "VIA:vb0"
+    assert dist_mm is not None and 22.0 <= dist_mm <= 23.5
+    assert len(pts) >= 2

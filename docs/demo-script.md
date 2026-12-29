@@ -29,7 +29,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run_demo.ps1
   uv run pcb-eye inspect benchmarks/samples/case-03-rev3-4layer --probe
   ```
 - **口播要点**：
-  > 「大家好，这是 **pcb-eye** —— 一个给所有 PCB AI Agent 装上“眼睛”的**零训练空间感知与视觉审查引擎**。现在主流 PCB Agent 直接读 `.epcb2` 文本会有上百万 Token、根本塞不进上下文；直接喂整板图给 VLM，内层参考平面 100% 被遮挡，小过孔、丝印压焊盘只有几个像素，模型极易幻觉。`pcb-eye` 不训练任何模型、无需 GPU，把**确定性计算几何**与 **Set-of-Mark 视觉提示渲染** 封装为 **13 命令 CLI + 10 个原子 MCP 工具**。」
+  > 「大家好，这是 **pcb-eye** —— 一个给所有 PCB AI Agent 装上“眼睛”的**零训练空间感知与视觉审查引擎**。现在主流 PCB Agent 直接读 `.epcb2` 文本会有上百万 Token、根本塞不进上下文；直接喂整板图给 VLM，内层参考平面 100% 被遮挡，小过孔、丝印压焊盘只有几个像素，模型极易幻觉。`pcb-eye` 不训练任何模型、无需 GPU，把**确定性计算几何**与 **Set-of-Mark 视觉提示渲染** 封装为 **12 命令 CLI + 10 个原子 MCP 工具**。」
 
 ---
 

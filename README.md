@@ -7,7 +7,7 @@
 
 `#嘉立创EDA AI生态热身赛` · `工具生态赛道（CLI + MCP）` · `兼容 AI Agent 赛道（Skill）` · `MITNC-1.1` · `Python >= 3.10`
 
-> 给所有 PCB Agent 装上“眼睛”的**零训练空间感知与视觉审查引擎**（面向嘉立创EDA专业版 `.eprj3` / `.epcb2` 工程，提供 **13 命令 CLI + 10 原子 MCP Server + Agent Skill + 无头 `lceda-pro` 官方 DRC 自动回滚闭环**）
+> 给所有 PCB Agent 装上“眼睛”的**零训练空间感知与视觉审查引擎**（面向嘉立创EDA专业版 `.eprj3` / `.epcb2` 工程，提供 **12 命令 CLI + 10 原子 MCP Server + Agent Skill + 无头 `lceda-pro` 官方 DRC 自动回滚闭环**）
 
 本项目面向 **嘉立创EDA「AI 驱动硬件开发工具生态热身赛」**（截止日期：**2027-02-12**），主攻 **工具生态赛道**，同时通过配套的 [pcb-visual-review Skill](skills/pcb-visual-review/SKILL.md) 支持无缝组合进入 **AI Agent 赛道**。
 
@@ -148,7 +148,7 @@ uv run pcb-eye doctor
 ### 3. 一键跑通全量测试、Benchmark 与 3 分钟演示闭环
 
 ```bash
-# 运行全部 55 项单元与真实板集成测试 + Ruff 代码检查
+# 运行全部 56 项单元与真实板集成测试 + Ruff 代码检查
 uv run ruff check .
 uv run pytest -v
 
@@ -274,7 +274,7 @@ claude mcp add pcb-eye -- uv --directory /绝对路径/到/jlcaitool run pcb-eye
 | **AC-05** | 丝印自动避让写回 + 安全护栏闭环 | `--dry-run` 对比图、`--apply` 快照备份、官方 `validate-source.js` 差分校验、`rollback` 回滚与客户端 DRC 复验 | ✅ **已完成**（真实 4 层板 `16 -> 0` 冲突 + 全板指纹/严重度零回退比对 + `delta=0` 归因 + **JLCEDA Pro 4.1.140 实机无头 DRC 0 新增违规** + SHA-256 精确回滚） |
 | **AC-06** | P1 空间原语（近邻/空位/拥塞/板边） | 输出拥塞热力图、板边高危器件清单及可用空位推荐坐标 | ✅ **已完成**（`query` / `free-space` / `edge_congestion` + BOM 安全 `setup-mcp` 一键注册 + **10/10 MCP 工具全部就绪**） |
 | **AC-07** | Benchmark 量化评测（≥3 真实工程） | ≥3 个真实 `.eprj3` 工程 + 15~20 个缺陷用例完成对比报告 | ✅ **已完成**（3 真实板 + **26 用例 Recall 100% / FNR 0% / FPR 0% / 0.000mm 误差**，见 [benchmark_report.md](benchmarks/results/benchmark_report.md)） |
-| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + **4 厂商 5 模型 5/5 兼容性实测** + 动态严格评分器 + [3 分钟演示脚本](docs/demo-script.md) + 55/55 单测 + 双平台 CI 全绿） |
+| **AC-08** | 交付文档、失败处理记录与 3 分钟演示 | 完整复现指南、MCP 接入配置、失败处理记录、验收总表与实机演示脚本 | ✅ **已完成**（终稿 README + **4 厂商 5 模型 5/5 兼容性实测** + 动态严格评分器 + [3 分钟演示脚本](docs/demo-script.md) + 56/56 单测 + 双平台 CI 全绿） |
 
 ---
 
@@ -309,7 +309,7 @@ jlcaitool/
 │   └── pcb-visual-review/
 │       └── SKILL.md                       # 配套 AI Agent 闭环审板 Skill
 ├── src/pcb_eye/
-│   ├── cli.py                             # 13 个子命令 CLI 入口（含 headless `drc` 与 `setup-mcp`）
+│   ├── cli.py                             # 12 个子命令 CLI 入口（含 headless `drc` 与 `setup-mcp`）
 │   ├── mcp_server.py                      # 10 原子工具 FastMCP stdio Server（含多模态、官方 DRC 与回滚）
 │   ├── parser/                            # 多段 DOCHEAD 日志流回放 + 官方层号映射
 │   ├── geometry/                          # Shapely Spatial IR + STRtree + 顶/底层变换
@@ -322,7 +322,7 @@ jlcaitool/
 │   ├── run_benchmark.py                   # 3 真实板 + 26 用例 + 500 器件压测自动化评测脚本
 │   ├── run_multi_model_eval.py            # 多模型厂商同一任务兼容性自动化评测脚本（含动态严格评分器）
 │   └── results/                           # 自动生成的量化对比与多厂商实测报告 (MD + JSON)
-└── tests/                                 # 55 项单元与真实板集成回归测试
+└── tests/                                 # 56 项单元与真实板集成回归测试
 ```
 
 ---

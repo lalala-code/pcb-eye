@@ -422,8 +422,51 @@ def _build_net_graph(model: BoardModel, net_name: str) -> _NetGraph:
                 minx_p, miny_p, maxx_p, maxy_p = poly.bounds
                 max_span = max(maxx_p - minx_p, maxy_p - miny_p, 100.0)
 
+                def _add_pour_edge(
+                    idx_a: int,
+                    idx_b: int,
+                    *,
+                    _items: list[tuple[str, BaseGeometry, tuple[float, float]]] = items,
+                    _hits: list[int] = hits,
+                    _snapped: list[tuple[float, float]] = snapped_pts,
+                    _prep_poly: PreparedGeometry = prep_poly,
+                    _island_id: str = island_id,
+                ) -> None:
+                    nid_a, _, xy_a = _items[_hits[idx_a]]
+                    nid_b, _, xy_b = _items[_hits[idx_b]]
+                    if nid_a == nid_b:
+                        return
+                    dist_mm = math.hypot(xy_a[0] - xy_b[0], xy_a[1] - xy_b[1]) * MIL_TO_MM
+                    if g.has_edge(nid_a, nid_b) and dist_mm >= g[nid_a][nid_b]["weight"]:
+                        return
+                    s_in = _snapped[idx_a]
+                    e_in = _snapped[idx_b]
+                    unobstructed = _prep_poly.covers(LineString([s_in, e_in]))
+                    if unobstructed:
+                        g.add_edge(
+                            nid_a,
+                            nid_b,
+                            weight=dist_mm,
+                            length_mm=dist_mm,
+                            via_hop=0,
+                            verified_copper=True,
+                            pour_island=_island_id,
+                            path_mil=[xy_a, xy_b],
+                        )
+                    else:
+                        # Provisional lower-bound edge; resolved strictly inside `poly` if touched by Dijkstra
+                        g.add_edge(
+                            nid_a,
+                            nid_b,
+                            weight=dist_mm,
+                            length_mm=dist_mm,
+                            via_hop=0,
+                            verified_copper=False,
+                            pour_island=_island_id,
+                        )
+
                 for local_i, global_i in enumerate(hits):
-                    nid_a, _, xy_a = items[global_i]
+                    _, _, xy_a = items[global_i]
                     if len(hits) <= 16:
                         nbr_indices = list(range(local_i + 1, len(hits)))
                     else:
@@ -445,38 +488,41 @@ def _build_net_graph(model: BoardModel, net_name: str) -> _NetGraph:
                         else:
                             nbr_indices = cand_m
 
-                    s_in = snapped_pts[local_i]
                     for local_j in nbr_indices:
-                        nid_b, _, xy_b = items[hits[local_j]]
-                        if nid_a == nid_b:
-                            continue
-                        dist_mm = math.hypot(xy_a[0] - xy_b[0], xy_a[1] - xy_b[1]) * MIL_TO_MM
-                        if g.has_edge(nid_a, nid_b) and dist_mm >= g[nid_a][nid_b]["weight"]:
-                            continue
-                        e_in = snapped_pts[local_j]
-                        unobstructed = prep_poly.covers(LineString([s_in, e_in]))
-                        if unobstructed:
-                            g.add_edge(
-                                nid_a,
-                                nid_b,
-                                weight=dist_mm,
-                                length_mm=dist_mm,
-                                via_hop=0,
-                                verified_copper=True,
-                                pour_island=island_id,
-                                path_mil=[xy_a, xy_b],
-                            )
-                        else:
-                            # Provisional lower-bound edge; resolved strictly inside `poly` if touched by Dijkstra
-                            g.add_edge(
-                                nid_a,
-                                nid_b,
-                                weight=dist_mm,
-                                length_mm=dist_mm,
-                                via_hop=0,
-                                verified_copper=False,
-                                pour_island=island_id,
-                            )
+                        _add_pour_edge(local_i, local_j)
+
+                # Guarantee single connected component across all terminals on this connected copper island:
+                # k-NN can split separated terminal clusters (each > k nodes) on opposite wings of one pour.
+                if len(hits) > 16:
+                    nid_to_local = {items[hits[m]][0]: m for m in range(len(hits))}
+                    raw_comps = [
+                        [nid_to_local[n] for n in comp if n in nid_to_local]
+                        for comp in nx.connected_components(g.subgraph(nid_to_local.keys()))
+                    ]
+                    if len(raw_comps) > 1:
+                        raw_comps.sort(key=len, reverse=True)
+                        merged_locals = list(raw_comps[0])
+                        remaining = raw_comps[1:]
+                        while remaining:
+                            merged_tree = STRtree([hit_points[m] for m in merged_locals])
+                            best_dist = float("inf")
+                            best_pair: tuple[int, int] | None = None
+                            best_rem_idx = 0
+                            for r_idx, comp_locals in enumerate(remaining):
+                                for c_m in comp_locals:
+                                    near_pos = int(merged_tree.nearest(hit_points[c_m]))
+                                    m_idx = merged_locals[near_pos]
+                                    xa, ya = items[hits[m_idx]][2]
+                                    xb, yb = items[hits[c_m]][2]
+                                    d = math.hypot(xa - xb, ya - yb)
+                                    if d < best_dist:
+                                        best_dist = d
+                                        best_pair = (m_idx, c_m)
+                                        best_rem_idx = r_idx
+                            if best_pair is None:
+                                break
+                            _add_pour_edge(best_pair[0], best_pair[1])
+                            merged_locals.extend(remaining.pop(best_rem_idx))
 
     return _NetGraph(
         net_name=net_name,
@@ -551,7 +597,7 @@ def _shortest_path_metrics(
         best_target, best_weight, best_path = _early_exit_dijkstra(g, src_node, dst_set)
 
         if best_target is None:
-            return (None, None, 0, [])
+            break
 
         refined_any = False
         for i in range(len(best_path) - 1):
@@ -587,8 +633,6 @@ def _shortest_path_metrics(
     # Guard against returning a stale path if an edge was removed on the final refinement pass
     if best_path and any(not g.has_edge(best_path[i], best_path[i + 1]) for i in range(len(best_path) - 1)):
         best_target, best_weight, best_path = _early_exit_dijkstra(g, src_node, dst_set)
-        if best_target is None:
-            return (None, None, 0, [])
 
     # Also evaluate exact copper-contained geodesic shortcut if src & any dst share a pour island
     src_islands = net_graph.pour_islands_by_node.get(src_node, set())
