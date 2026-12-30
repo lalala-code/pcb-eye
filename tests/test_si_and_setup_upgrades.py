@@ -835,3 +835,164 @@ def test_board_outline_stitches_open_poly_segments_and_subtracts_mounting_holes(
     # 1000x1000 mil = 6.4516 cm^2 minus pi*50^2 mil^2 (~0.05 cm^2) => ~6.40 cm^2 (NOT 0.05 cm^2!)
     assert 6.30 <= model.area_cm2 <= 6.46
     assert len(getattr(model.board_outline, "interiors", [])) == 1
+
+
+def test_board_outline_deduplicates_overlapping_outlines_and_preserves_mounting_holes() -> None:
+    """Duplicate identical POLY(layer=11) outlines must not self-subtract or drop interior mounting holes."""
+    def _rec(rtype: str, rid: str | None, ticket: int, payload: dict) -> str:
+        hdr: dict[str, object] = {"type": rtype, "ticket": ticket}
+        if rid is not None:
+            hdr["id"] = rid
+        return f"{json.dumps(hdr, separators=(',', ':'))}||{json.dumps(payload, separators=(',', ':'))}|"
+
+    lines = [
+        _rec("DOCHEAD", None, 1, {"docType": "PCB", "title": "DUP_OUTLINE"}),
+        _rec("LAYER", '["LAYER",1]', 2, {"use": True, "layerId": 1}),
+        # Two identical overlapping outer board rectangles + one interior mounting hole
+        _rec("POLY", "o1", 3, {"layerId": 11, "width": 4, "path": ["R", 0, 1000, 1000, 1000, 0, 0]}),
+        _rec("POLY", "o2", 4, {"layerId": 11, "width": 4, "path": ["R", 0, 1000, 1000, 1000, 0, 0]}),
+        _rec("POLY", "h1", 5, {"layerId": 11, "width": 4, "path": ["CIRCLE", 500, 500, 50]}),
+    ]
+    model = build_board_model(parse_epcb2_text("\n".join(lines)))
+    assert model.board_outline is not None
+    assert 6.30 <= model.area_cm2 <= 6.46
+    assert len(getattr(model.board_outline, "interiors", [])) == 1
+
+
+def test_rollback_stays_inside_copied_project_and_respects_specific_pcb_file(tmp_path: Path) -> None:
+    """Rolling back a copied project must never overwrite the original directory and must honor specific PCB file targets."""
+    import shutil
+
+    from pcb_eye.fixers.patcher import create_backup_snapshot, rollback_latest_snapshot
+
+    orig_proj = tmp_path / "orig_proj"
+    (orig_proj / "pcb").mkdir(parents=True)
+    pcb1 = orig_proj / "pcb" / "PCB1.epcb2"
+    pcb2 = orig_proj / "pcb" / "PCB2.epcb2"
+    pcb1.write_text('{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"B1"}\n', encoding="utf-8")
+    pcb2.write_text('{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"B2_ORIG"}\n', encoding="utf-8")
+
+    # Backup PCB2 first, then PCB1 later (so PCB1 is the globally newest snapshot)
+    create_backup_snapshot(orig_proj, pcb2, reason="test-b2")
+    create_backup_snapshot(orig_proj, pcb1, reason="test-b1")
+
+    # Copy the whole project (including `.pcb-eye-backup/`) to a sandbox folder
+    copied_proj = tmp_path / "copied_proj"
+    shutil.copytree(orig_proj, copied_proj)
+
+    # Mutate both orig_proj and copied_proj PCB2
+    orig_marker = '{"type":"DOCHEAD","ticket":9}||{"docType":"PCB","title":"ORIG_DO_NOT_TOUCH"}\n'
+    pcb2.write_text(orig_marker, encoding="utf-8")
+    copied_pcb2 = copied_proj / "pcb" / "PCB2.epcb2"
+    copied_pcb1 = copied_proj / "pcb" / "PCB1.epcb2"
+    copied_pcb1_mut = '{"type":"DOCHEAD","ticket":9}||{"docType":"PCB","title":"B1_STAY_MUTATED"}\n'
+    copied_pcb1.write_text(copied_pcb1_mut, encoding="utf-8")
+    copied_pcb2.write_text('{"type":"DOCHEAD","ticket":9}||{"docType":"PCB","title":"B2_MUTATED"}\n', encoding="utf-8")
+
+    rb = rollback_latest_snapshot(copied_pcb2)
+    assert Path(rb["restored_file"]).resolve() == copied_pcb2.resolve()
+    assert "B2_ORIG" in copied_pcb2.read_text(encoding="utf-8")
+    # PCB1 in copied_proj must NOT be touched because user rolled back PCB2 specifically
+    assert copied_pcb1.read_text(encoding="utf-8") == copied_pcb1_mut
+    # Original project outside copied_proj must NEVER be overwritten!
+    assert pcb2.read_text(encoding="utf-8") == orig_marker
+
+
+def test_congestion_renderer_matches_edge_congestion_analyzer_grid() -> None:
+    """`congestion_map` renderer and `edge_congestion` analyzer must use the exact same world-aligned grid."""
+    from pcb_eye.analyzers.edge_congestion import analyze_board_edge_and_congestion
+
+    raw = _make_4layer_transition_epcb2(inner2_net="GND", signal_net="USB_DP", add_gnd_stitch_via=True)
+    model = build_board_model(parse_epcb2_text(raw))
+
+    audit_res = analyze_board_edge_and_congestion(model, cell_mm=2.5)
+    cong_findings = [f for f in audit_res.findings if f.code == "ROUTING_CONGESTION_HOTSPOT"]
+    diag = render_diagnostic_view(model, preset="congestion_map", size_px=512)
+
+    assert cong_findings and diag.markers
+    assert diag.markers[0]["location_mm"] == cong_findings[0].location_mm
+    assert diag.markers[0]["density_score"] == cong_findings[0].metrics["density_score"]
+
+
+def test_find_free_space_outside_board_and_cli_nonzero_on_regression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Out-of-bounds free-space queries must return 0 candidates, and CLI must exit 1 on regression blocks."""
+    from pcb_eye import cli
+    from pcb_eye.analyzers.spatial_queries import find_free_space, query_spatial_context
+
+    raw = _make_4layer_transition_epcb2(inner2_net="GND", signal_net="USB_DP")
+    model = build_board_model(parse_epcb2_text(raw))
+
+    res = find_free_space(
+        model, width_mm=2.0, height_mm=2.0, layer="top", search_center_mm=(500.0, 500.0), search_radius_mm=5.0
+    )
+    assert res["found_count"] == 0
+    assert res["candidates"] == []
+
+    with pytest.raises(ValueError, match="Invalid layer"):
+        query_spatial_context(model, center_x_mm=10.0, center_y_mm=10.0, layer="front")
+
+    fake_epcb = tmp_path / "b.epcb2"
+    fake_epcb.write_text(raw, encoding="utf-8")
+
+    def _fake_fix(*_args: object, **_kwargs: object) -> dict[str, object]:
+        return {
+            "status": "blocked_by_regression",
+            "pcb_file": str(fake_epcb),
+            "conflicts_before": 1,
+            "conflicts_after": 0,
+            "conflicts_resolved": 1,
+            "moved_count": 1,
+            "skipped_large_count": 0,
+            "confirm_token": "abc123def456",
+            "validation": {"passed": True, "before_errors": 0, "after_errors": 0, "new_error_delta": 0},
+            "full_audit_diff": {
+                "total_before": 1,
+                "total_after": 2,
+                "return_path": {"delta": 1},
+                "decoupling": {"delta": 0},
+                "edge_congestion": {"delta": 0},
+                "non_silkscreen_regression": True,
+            },
+            "moves": [],
+        }
+
+    monkeypatch.setattr(cli, "fix_silkscreen", _fake_fix)
+    rc = cli.main(["fix-silkscreen", str(fake_epcb), "--apply"])
+    assert rc == 1
+
+
+def test_mcp_all_tools_surface_actionable_tool_error(tmp_path: Path) -> None:
+    """All MCP tools must surface actionable ToolError messages rather than masked internal errors."""
+    import asyncio
+
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from pcb_eye.mcp_server import create_server
+
+    server = create_server()
+    epcb = tmp_path / "tiny.epcb2"
+    epcb.write_text('{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","title":"T"}\n', encoding="utf-8")
+
+    async def _assert_tool_err(tool_name: str, args: dict[str, object], expected_substr: str) -> None:
+        try:
+            res = await server.call_tool(tool_name, args)
+        except ToolError as exc:
+            assert expected_substr in str(exc)
+            return
+        assert getattr(res, "is_error", False) or getattr(res, "isError", False)
+        items = res.content if hasattr(res, "content") else res
+        txt = " ".join(getattr(c, "text", "") for c in items)
+        assert expected_substr in txt
+
+    async def _run() -> None:
+        await _assert_tool_err("pcb_load_summary", {"project_path": str(tmp_path / "missing.epcb2")}, "does not exist")
+        await _assert_tool_err(
+            "pcb_query_spatial_context",
+            {"project_path": str(epcb), "center_x_mm": 0.0, "center_y_mm": 0.0, "layer": "front"},
+            "Invalid layer",
+        )
+        await _assert_tool_err("pcb_rollback_snapshot", {"project_path": str(epcb)}, "No backup directory")
+
+    asyncio.run(_run())

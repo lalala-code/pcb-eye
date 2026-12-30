@@ -242,10 +242,20 @@ def create_backup_snapshot(
     backup_copy = snap_dir / pcb_file.name
     shutil.copy2(pcb_file, backup_copy)
 
+    pcb_resolved = pcb_file.resolve()
+    root_resolved = project_root.resolve()
+    rel_path: str | None = None
+    try:
+        rel_path = pcb_resolved.relative_to(root_resolved).as_posix()
+    except ValueError:
+        rel_path = None
+
     manifest = {
         "timestamp_utc": ts,
         "reason": reason,
-        "original_path": str(pcb_file.resolve()),
+        "original_path": str(pcb_resolved),
+        "relative_path": rel_path,
+        "file_name": pcb_file.name,
         "backup_path": str(backup_copy.resolve()),
         "sha256_before": sha256_file(pcb_file),
         "patch_summary": patch_summary or {},
@@ -258,8 +268,19 @@ def create_backup_snapshot(
 
 def rollback_latest_snapshot(project_path: str | Path) -> dict[str, Any]:
     """Restore the most recent `.pcb-eye-backup` snapshot for a project or `.epcb2` file."""
+    target_input = Path(project_path).expanduser().resolve()
+    requested_pcb_file = (
+        target_input if (target_input.is_file() and target_input.suffix.lower() in {".epcb2", ".epru", ".epro"}) else None
+    )
+
     layout = discover_project(project_path)
-    backup_root = layout.root / BACKUP_DIR_NAME
+    root_resolved = layout.root.resolve()
+    backup_root = root_resolved / BACKUP_DIR_NAME
+    if not backup_root.is_dir() and requested_pcb_file is not None:
+        parent_backup = root_resolved.parent / BACKUP_DIR_NAME
+        if parent_backup.is_dir():
+            root_resolved = root_resolved.parent
+            backup_root = parent_backup
     if not backup_root.is_dir():
         raise FileNotFoundError(f"No backup directory found at {backup_root}")
 
@@ -267,19 +288,66 @@ def rollback_latest_snapshot(project_path: str | Path) -> dict[str, Any]:
     if not manifests:
         raise FileNotFoundError(f"No backup snapshots found under {backup_root}")
 
-    latest_manifest_path = manifests[0]
-    manifest = json.loads(latest_manifest_path.read_text(encoding="utf-8"))
-    original_path = Path(manifest["original_path"])
-    backup_path = Path(manifest["backup_path"])
-    if not backup_path.is_file():
-        local_backup = latest_manifest_path.parent / backup_path.name
-        if local_backup.is_file():
-            backup_path = local_backup
-        else:
-            raise FileNotFoundError(f"Backup file missing: {backup_path}")
-    if not original_path.parent.is_dir() and layout.pcb_files:
-        original_path = layout.pcb_files[0]
+    selected: tuple[Path, dict[str, Any]] | None = None
+    requested_rel = (
+        requested_pcb_file.relative_to(root_resolved).as_posix()
+        if requested_pcb_file is not None and requested_pcb_file.is_relative_to(root_resolved)
+        else None
+    )
+    for mp in manifests:
+        cand = json.loads(mp.read_text(encoding="utf-8"))
+        if requested_pcb_file is not None:
+            cand_rel = cand.get("relative_path")
+            cand_name = cand.get("file_name") or Path(str(cand.get("original_path", ""))).name
+            if requested_rel and cand_rel and cand_rel != requested_rel:
+                continue
+            if cand_name != requested_pcb_file.name:
+                continue
+        selected = (mp, cand)
+        break
 
+    if selected is None:
+        raise FileNotFoundError(
+            f"No backup snapshot matching '{requested_pcb_file.name if requested_pcb_file else project_path}' "
+            f"found under {backup_root}"
+        )
+
+    latest_manifest_path, manifest = selected
+    recorded_backup = Path(str(manifest.get("backup_path", "")))
+    local_backup = latest_manifest_path.parent / (manifest.get("file_name") or recorded_backup.name)
+    if local_backup.is_file():
+        backup_path = local_backup
+    elif recorded_backup.is_file() and recorded_backup.resolve().is_relative_to(root_resolved):
+        backup_path = recorded_backup.resolve()
+    else:
+        raise FileNotFoundError(f"Backup file missing in snapshot {latest_manifest_path.parent}")
+
+    # Always resolve restore target strictly inside `layout.root` so copying a project folder
+    # with `.pcb-eye-backup/` can never overwrite the original directory outside `layout.root`.
+    original_path: Path | None = None
+    if requested_pcb_file is not None and requested_pcb_file.is_relative_to(root_resolved):
+        original_path = requested_pcb_file
+    elif isinstance(manifest.get("relative_path"), str) and manifest["relative_path"]:
+        cand_target = (root_resolved / manifest["relative_path"]).resolve()
+        if cand_target.is_relative_to(root_resolved):
+            original_path = cand_target
+    if original_path is None:
+        rec_orig = Path(str(manifest.get("original_path", "")))
+        if rec_orig.is_absolute() and rec_orig.resolve().is_relative_to(root_resolved):
+            original_path = rec_orig.resolve()
+        else:
+            fname = manifest.get("file_name") or rec_orig.name
+            matched_pcbs = [p for p in layout.pcb_files if p.name == fname]
+            if matched_pcbs:
+                original_path = matched_pcbs[0].resolve()
+            elif layout.pcb_files:
+                original_path = layout.pcb_files[0].resolve()
+    if original_path is None or not original_path.is_relative_to(root_resolved):
+        raise ValueError(
+            f"Refusing rollback: target path '{manifest.get('original_path')}' escapes project root '{root_resolved}'."
+        )
+
+    original_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(backup_path, original_path)
     restored_sha = sha256_file(original_path)
     expected_sha = manifest.get("sha256_before")

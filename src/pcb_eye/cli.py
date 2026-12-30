@@ -346,8 +346,9 @@ def _cmd_fix_silkscreen(args: argparse.Namespace) -> int:
                 f"({m['from_mm']['x']},{m['from_mm']['y']}) -> ({m['to_mm']['x']},{m['to_mm']['y']}) mm "
                 f"(delta={m['displacement_mm']}mm)"
             )
+    no_regression = not bool(res.get("full_audit_diff", {}).get("non_silkscreen_regression", False))
     drc_ok = res.get("drc_verification", {}).get("passed", True)
-    return 0 if (res["validation"].get("passed", True) and drc_ok) else 1
+    return 0 if (res["validation"].get("passed", True) and no_regression and drc_ok) else 1
 
 
 def _cmd_rollback(args: argparse.Namespace) -> int:

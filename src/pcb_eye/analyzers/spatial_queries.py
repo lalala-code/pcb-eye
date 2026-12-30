@@ -37,10 +37,12 @@ def query_spatial_context(
         target_copper = {LayerId.BOTTOM, LayerId.MULTI}
         target_silk = {LayerId.BOTTOM_SILK}
         target_comp_layers = {LayerId.BOTTOM}
-    else:
+    elif norm_layer == "both":
         target_copper = set(model.copper_layers) | {LayerId.MULTI}
         target_silk = {LayerId.TOP_SILK, LayerId.BOTTOM_SILK}
         target_comp_layers = {LayerId.TOP, LayerId.BOTTOM}
+    else:
+        raise ValueError(f"Invalid layer '{layer}'. Expected 'top', 'bottom', or 'both'.")
 
     center_pt = Point(cx_mil, cy_mil)
 
@@ -201,6 +203,15 @@ def find_free_space(
         by0 = max(by0, sy - r_mil)
         bx1 = min(bx1, sx + r_mil)
         by1 = min(by1, sy + r_mil)
+        if bx1 <= bx0 or by1 <= by0:
+            return {
+                "layer": norm_layer,
+                "requested_size_mm": {"width": width_mm, "height": height_mm},
+                "clearance_mm": clearance_mm,
+                "grid_step_mm": round(grid_step_mm, 3),
+                "found_count": 0,
+                "candidates": [],
+            }
 
     # Adapt grid resolution so large boards stay fast (<= 220x220 cells)
     span_x_mm = max(mil_to_mm(bx1 - bx0), 1.0)

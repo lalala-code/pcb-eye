@@ -9,10 +9,12 @@ from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar
 
 from shapely import set_precision
+from shapely.errors import GEOSException
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, unary_union
 from shapely.strtree import STRtree
+from shapely.validation import make_valid
 
 from pcb_eye.geometry.path_decoder import (
     decode_complex_polygon,
@@ -348,21 +350,57 @@ def _extract_board_outline(sec: DocumentSection) -> BaseGeometry | None:
         outline_polys.extend(g for g in stitched if not g.is_empty and g.area > 0)
 
     if outline_polys:
-        # Separate outer board body polygon(s) from strictly interior milled cutouts / mounting holes
-        ordered = sorted(outline_polys, key=lambda g: g.area, reverse=True)
+        # Normalize validity, drop near-duplicate overlapping outlines (in Shapely `p.contains(p)` is True!),
+        # and apply even-odd nesting parity so mounting holes / milled slots are carved while islands inside
+        # cutouts or panelized sibling boards remain intact.
+        valid_polys: list[BaseGeometry] = []
+        for g in outline_polys:
+            vg = g if g.is_valid else make_valid(g)
+            if not vg.is_empty and vg.area > 0:
+                valid_polys.append(vg)
+
+        ordered = sorted(valid_polys, key=lambda g: g.area, reverse=True)
+        deduped: list[BaseGeometry] = []
+        for poly in ordered:
+            is_dup = False
+            for existing in deduped:
+                if poly.area >= existing.area * 0.98:
+                    try:
+                        if existing.intersection(poly).area >= poly.area * 0.98:
+                            is_dup = True
+                            break
+                    except GEOSException:
+                        pass
+            if not is_dup:
+                deduped.append(poly)
+
         outer_parts: list[BaseGeometry] = []
         cutouts: list[BaseGeometry] = []
-        for poly in ordered:
-            if any(op.contains(poly) for op in outer_parts):
+        for idx, poly in enumerate(deduped):
+            depth = 0
+            for prev in deduped[:idx]:
+                if poly.area >= prev.area * 0.98:
+                    continue
+                try:
+                    if prev.covers(poly):
+                        depth += 1
+                except GEOSException:
+                    continue
+            if depth % 2 == 1:
                 cutouts.append(poly)
             else:
                 outer_parts.append(poly)
-        board_body = unary_union(outer_parts)
-        if cutouts:
-            carved = board_body.difference(unary_union(cutouts))
-            if not carved.is_empty:
-                return carved
-        return board_body
+
+        if outer_parts:
+            board_body = unary_union(outer_parts)
+            if cutouts:
+                try:
+                    carved = board_body.difference(unary_union(cutouts))
+                    if not carved.is_empty:
+                        return carved
+                except GEOSException:
+                    pass
+            return board_body
 
     if outline_lines:
         return unary_union(outline_lines).convex_hull
@@ -828,33 +866,39 @@ def build_board_model(doc: BoardDocument) -> BoardModel:
                 SilkGraphicGeom(record_id=rec.record_id or "", layer_id=lid, geom=poly, filled=False)
             )
 
-    # 5. Board-level POLY on copper or silkscreen layers
+    # 5. Board-level POLY on copper or silkscreen layers (handles both single and nested subpaths)
     for rec in sec.get_records("POLY"):
         p = rec.payload or {}
         lid = p.get("layerId")
         if not isinstance(lid, int) or lid == LayerId.OUTLINE:
             continue
-        width = max(float(p.get("width") or 0.0), 4.0)
-        line = decode_single_path(p.get("path"), closed=False)
-        if line is None or line.is_empty:
+        raw_path = p.get("path")
+        if not isinstance(raw_path, list) or not raw_path:
             continue
-        poly = line.buffer(width * 0.5, cap_style="round", quad_segs=6)
-        if is_copper_layer(lid) and isinstance(line, LineString):
-            tracks.append(
-                TrackGeom(
-                    record_id=rec.record_id or "",
-                    layer_id=lid,
-                    net_name=str(p.get("netName") or ""),
-                    width_mil=width,
-                    centerline=line,
-                    geom=poly,
-                    kind="POLY",
+        width = max(float(p.get("width") or 0.0), 4.0)
+        subpaths = raw_path if isinstance(raw_path[0], list) else [raw_path]
+        for sub_idx, sub in enumerate(subpaths):
+            line = decode_single_path(sub, closed=False)
+            if line is None or line.is_empty:
+                continue
+            poly = line.buffer(width * 0.5, cap_style="round", quad_segs=6)
+            rec_key = f"{rec.record_id or ''}:{sub_idx}" if len(subpaths) > 1 else (rec.record_id or "")
+            if is_copper_layer(lid) and isinstance(line, LineString):
+                tracks.append(
+                    TrackGeom(
+                        record_id=rec_key,
+                        layer_id=lid,
+                        net_name=str(p.get("netName") or ""),
+                        width_mil=width,
+                        centerline=line,
+                        geom=poly,
+                        kind="POLY",
+                    )
                 )
-            )
-        elif is_silkscreen_layer(lid):
-            silk_graphics.append(
-                SilkGraphicGeom(record_id=rec.record_id or "", layer_id=lid, geom=poly, filled=False)
-            )
+            elif is_silkscreen_layer(lid):
+                silk_graphics.append(
+                    SilkGraphicGeom(record_id=rec_key, layer_id=lid, geom=poly, filled=False)
+                )
 
     # 6. Board-level FILL on copper or silkscreen layers
     for rec in sec.get_records("FILL"):

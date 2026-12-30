@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from typing import Any
 
 import networkx as nx
+from shapely.errors import GEOSException
 from shapely.geometry import (
     GeometryCollection,
     LineString,
@@ -16,6 +17,7 @@ from shapely.geometry import (
     MultiPolygon,
     Point,
     Polygon,
+    box,
 )
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import clip_by_rect, linemerge, unary_union
@@ -298,7 +300,10 @@ def check_return_path(
             for iy in range(ny_c):
                 y0 = miny + iy * cell_mil
                 y1 = y0 + cell_mil
-                sub = clip_by_rect(ref_geom, x0 - 2.0, y0 - 2.0, x1 + 2.0, y1 + 2.0)
+                try:
+                    sub = clip_by_rect(ref_geom, x0 - 2.0, y0 - 2.0, x1 + 2.0, y1 + 2.0)
+                except (GEOSException, ValueError):
+                    sub = ref_geom.intersection(box(x0 - 2.0, y0 - 2.0, x1 + 2.0, y1 + 2.0))
                 if sub is not None and not sub.is_empty:
                     tiles[(ix, iy)] = sub
         tiled_ref_cache[lid] = (minx, miny, cell_mil, tiles)

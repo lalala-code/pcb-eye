@@ -1007,12 +1007,13 @@ def _render_congestion_map(
     cell_mm: float = 2.5,
     top_hotspots: int = 5,
 ) -> DiagnosticRenderResult:
-    bx0, by0, bx1, by1 = model.bounds_mil
+    # Grid-bin routing length + via + pad density using the exact same world-aligned grid as edge_congestion.py
+    raw_bx0, raw_by0, bx1, by1 = model.bounds_mil
     if roi_mm is None:
         margin_mm = 2.0
         resolved_roi = (
-            mil_to_mm(bx0) - margin_mm,
-            mil_to_mm(by0) - margin_mm,
+            mil_to_mm(raw_bx0) - margin_mm,
+            mil_to_mm(raw_by0) - margin_mm,
             mil_to_mm(bx1) + margin_mm,
             mil_to_mm(by1) + margin_mm,
         )
@@ -1037,8 +1038,9 @@ def _render_congestion_map(
         ],
     )
 
-    # Grid-bin routing length + via + pad density inside board bounds
-    cell_mil = mm_to_mil(cell_mm)
+    cell_mil = mm_to_mil(max(cell_mm, 0.5))
+    bx0 = math.floor(raw_bx0 / cell_mil) * cell_mil
+    by0 = math.floor(raw_by0 / cell_mil) * cell_mil
     cols = max(1, math.ceil((bx1 - bx0) / cell_mil))
     rows = max(1, math.ceil((by1 - by0) / cell_mil))
     scores: list[list[float]] = [[0.0 for _ in range(cols)] for _ in range(rows)]

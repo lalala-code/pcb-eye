@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import base64
+import functools
+import io
 import json
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from pcb_eye.analyzers import (
     analyze_board_edge_and_congestion,
@@ -65,18 +68,36 @@ def _make_image_and_text_content(meta: dict[str, Any], png_bytes: bytes) -> list
     return [txt_item, img_item]
 
 
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def _surface_tool_errors(fn: _F) -> _F:
+    """Convert expected operational errors into MCP `ToolError` so `mcp 2.x` preserves error details."""
+
+    @functools.wraps(fn)
+    def _wrapped(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except (FileNotFoundError, ValueError, RuntimeError) as exc:
+            _raise_tool_error(str(exc))
+
+    return _wrapped  # type: ignore[return-value]
+
+
 def create_server() -> Any:
     """Construct and configure the MCP server instance with 10 atomic tools."""
     server_cls = _load_server_class()
     mcp = server_cls("pcb-eye")
 
     @mcp.tool()
+    @_surface_tool_errors
     def pcb_load_summary(project_path: str, board_index: int = 0) -> dict[str, Any]:
         """Load an `.eprj3` project or `.epcb2` file and return board dimensions, stackup, pour coverage, and JLCPCB process risks."""
         model = load_board_model(project_path, board_index=board_index)
         return inspect_board_summary(model).to_dict()
 
     @mcp.tool()
+    @_surface_tool_errors
     def pcb_audit_silkscreen(
         project_path: str, layer: str = "both", board_index: int = 0
     ) -> dict[str, Any]:
@@ -85,6 +106,7 @@ def create_server() -> Any:
         return audit_silkscreen(model, layer=layer).to_dict()
 
     @mcp.tool()
+    @_surface_tool_errors
     def pcb_audit_return_path(
         project_path: str,
         net_patterns: list[str] | None = None,
@@ -102,6 +124,7 @@ def create_server() -> Any:
         ).to_dict()
 
     @mcp.tool()
+    @_surface_tool_errors
     def pcb_audit_decoupling(
         project_path: str,
         max_loop_mm: float = 8.0,
@@ -115,6 +138,7 @@ def create_server() -> Any:
         ).to_dict()
 
     @mcp.tool()
+    @_surface_tool_errors
     def pcb_audit_board_edge_and_congestion(
         project_path: str,
         edge_clearance_mm: float = 1.0,
@@ -128,6 +152,7 @@ def create_server() -> Any:
         ).to_dict()
 
     @mcp.tool()
+    @_surface_tool_errors
     def pcb_query_spatial_context(
         project_path: str,
         center_x_mm: float,
@@ -161,6 +186,7 @@ def create_server() -> Any:
         return ctx
 
     @mcp.tool()
+    @_surface_tool_errors
     def pcb_render_diagnostic_view(
         project_path: str,
         preset: str = "silkscreen_audit",
@@ -196,8 +222,6 @@ def create_server() -> Any:
                 meta["saved_path"] = saved
             return _make_image_and_text_content(meta, res.to_png_bytes())
 
-        import io
-
         img = render_board_image(
             model,
             preset=preset,
@@ -207,21 +231,22 @@ def create_server() -> Any:
         )
         buf = io.BytesIO()
         img.save(buf, format="PNG")
+        saved_out: str | None = None
         if save_path:
-            from pathlib import Path
-
             target = Path(save_path).expanduser().resolve()
             target.parent.mkdir(parents=True, exist_ok=True)
             img.save(target, format="PNG")
+            saved_out = str(target)
         meta = {
             "preset": preset,
             "image_size_px": [img.width, img.height],
             "board": model.summary_mm(),
-            "saved_path": save_path,
+            "saved_path": saved_out,
         }
         return _make_image_and_text_content(meta, buf.getvalue())
 
     @mcp.tool()
+    @_surface_tool_errors
     def pcb_fix_silkscreen(
         project_path: str,
         mode: str = "dry_run",
@@ -233,39 +258,37 @@ def create_server() -> Any:
     ) -> list[Any] | dict[str, Any]:
         """Auto-reposition colliding silkscreen labels with dry-run diff preview, backup snapshot, official validation, and optional headless JLCEDA DRC auto-rollback."""
         if mode == "apply" and not confirm_token:
-            _raise_tool_error(
+            raise ValueError(
                 "Safety guardrail: mode='apply' via MCP requires `confirm_token` obtained from a prior mode='dry_run' call."
             )
 
-        try:
-            if include_preview_image:
-                with tempfile.TemporaryDirectory(prefix="pcb_eye_fix_") as tmp:
-                    diff_png = Path(tmp) / "silk_diff.png"
-                    res = fix_silkscreen(
-                        project_path,
-                        mode=mode,
-                        confirm_token=confirm_token,
-                        layer=layer,
-                        board_index=board_index,
-                        diff_image_out=diff_png,
-                        verify_drc=verify_drc,
-                    )
-                    png_bytes = diff_png.read_bytes()
-                    res["diff_image"] = None  # returned inline via ImageContent
-                return _make_image_and_text_content(res, png_bytes)
+        if include_preview_image:
+            with tempfile.TemporaryDirectory(prefix="pcb_eye_fix_") as tmp:
+                diff_png = Path(tmp) / "silk_diff.png"
+                res = fix_silkscreen(
+                    project_path,
+                    mode=mode,
+                    confirm_token=confirm_token,
+                    layer=layer,
+                    board_index=board_index,
+                    diff_image_out=diff_png,
+                    verify_drc=verify_drc,
+                )
+                png_bytes = diff_png.read_bytes()
+                res["diff_image"] = None  # returned inline via ImageContent
+            return _make_image_and_text_content(res, png_bytes)
 
-            return fix_silkscreen(
-                project_path,
-                mode=mode,
-                confirm_token=confirm_token,
-                layer=layer,
-                board_index=board_index,
-                verify_drc=verify_drc,
-            )
-        except ValueError as exc:
-            _raise_tool_error(str(exc))
+        return fix_silkscreen(
+            project_path,
+            mode=mode,
+            confirm_token=confirm_token,
+            layer=layer,
+            board_index=board_index,
+            verify_drc=verify_drc,
+        )
 
     @mcp.tool()
+    @_surface_tool_errors
     def pcb_run_official_drc(
         project_path: str,
         board_index: int = 0,
@@ -275,6 +298,7 @@ def create_server() -> Any:
         return run_lceda_drc(project_path, board_index=board_index, mode=mode)
 
     @mcp.tool()
+    @_surface_tool_errors
     def pcb_rollback_snapshot(project_path: str) -> dict[str, Any]:
         """Restore the latest `.pcb-eye-backup` snapshot for a project with SHA-256 byte-exact verification."""
         return rollback_latest_snapshot(project_path)
